@@ -1,0 +1,625 @@
+namespace theoneprobe
+
+// Server-authoritative inspection, rate limiting, reach/dimension/alive/mode
+// validation, first-join `probenote` grant & persistence, item actions, and commands.
+
+/// Maximum probe requests accepted per player per 1-second window.
+pub const RATE_LIMIT_MAX_PER_SEC: u32 = 20u32
+/// Rate-limit window length in nanoseconds (1 second).
+pub const RATE_LIMIT_WINDOW_NS: u64 = 1_000_000_000u64
+/// Maximum tracked players in the server rate-limit table.
+pub const MAX_RATE_TRACKED_PLAYERS: u64 = 256u64
+/// Hard server-side cap on probe reach (blocks), plus tolerance for lag/eye offset.
+pub const SERVER_MAX_REACH: f64 = 64.0f64
+/// Extra reach tolerance in blocks for eye-height and movement latency.
+pub const SERVER_REACH_TOLERANCE: f64 = 3.0f64
+/// Maximum C2S packets drained per `on_net_c2s` / `on_server_tick` call.
+pub const MAX_C2S_DRAIN_PER_CALL: u32 = 32u32
+/// Minimum vanilla permission level required to mutate server `needsProbe` via command.
+pub const PERM_LEVEL_SET_NEED: u8 = 2u8
+
+/// Per-player fixed-window rate-limit entry.
+@derive(Copy, Eq)
+pub struct RateEntry {
+    /// Player entity ID.
+    pub player_id: u32
+    /// Window start timestamp in nanoseconds.
+    pub window_start_ns: u64
+    /// Requests accepted in the current window.
+    pub count: u32
+}
+
+/// Authoritative server-side state (strictly isolated from `ClientState`).
+pub struct ServerState {
+    /// Server-side configuration copy.
+    pub cfg: TopConfig
+    /// Server-side registry/VCAT/maxAge cache.
+    pub catalog: CatalogCache
+    /// Per-player rate-limit table.
+    pub rates: Vec<RateEntry>
+    /// Player UUIDs `(hi, lo)` that already received the first-join `probenote`.
+    pub got_note: Vec<(u64, u64)>
+    /// Whether `got_note` has unsaved mutations.
+    pub got_note_dirty: bool
+    /// Players whose join fired before their UUID/inventory snapshot was mirrored.
+    pub pending_note_players: Vec<(u32, u8)>
+}
+
+/// Creates a fresh `ServerState`.
+pub fn ServerState.new() -> ServerState {
+    ServerState {
+        cfg: TopConfig.default(),
+        catalog: CatalogCache.new(),
+        rates: Vec.new<RateEntry>(),
+        got_note: Vec.new<(u64, u64)>(),
+        got_note_dirty: false,
+        pending_note_players: Vec.new<(u32, u8)>(),
+    }
+}
+
+/// Checks and increments the per-player rate limit. Returns `true` if allowed.
+pub fn rate_limit_allow(mut rates: Vec<RateEntry>, player_id: u32, now_ns: u64) -> bool {
+    if player_id == 0u32 {
+        return false
+    }
+    let i: u64 = 0u64
+    let oldest_idx: u64 = 0u64
+    let oldest_ns: u64 = std.u64.MAX
+    while i < rates.len() {
+        if rates[i].window_start_ns < oldest_ns {
+            oldest_ns = rates[i].window_start_ns
+            oldest_idx = i
+        }
+        if rates[i].player_id == player_id {
+            if now_ns < rates[i].window_start_ns || now_ns - rates[i].window_start_ns >= RATE_LIMIT_WINDOW_NS {
+                rates[i].window_start_ns = now_ns
+                rates[i].count = 1u32
+                return true
+            }
+            if rates[i].count >= RATE_LIMIT_MAX_PER_SEC {
+                return false
+            }
+            rates[i].count += 1u32
+            return true
+        }
+        i += 1u64
+    }
+    let entry: RateEntry = RateEntry { player_id, window_start_ns: now_ns, count: 1u32 }
+    if rates.len() < MAX_RATE_TRACKED_PLAYERS {
+        rates.push(entry)
+    } else {
+        rates[oldest_idx] = entry
+    }
+    true
+}
+
+/// Removes `player_id` from the rate-limit table.
+pub fn rate_limit_remove(mut rates: Vec<RateEntry>, player_id: u32) {
+    let i: u64 = 0u64
+    while i < rates.len() {
+        if rates[i].player_id == player_id {
+            let last: u64 = rates.len() - 1u64
+            if i < last {
+                rates[i] = rates[last]
+            }
+            let _: bool = try { let _ = rates.pop()?; true } catch { NotFound { .. } => false }
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Returns `true` when `(hi, lo)` is already in `got_note`.
+pub fn has_got_note(list: [(u64, u64)], hi: u64, lo: u64) -> bool {
+    let i: u64 = 0u64
+    while i < list.len() {
+        if list[i].0 == hi && list[i].1 == lo {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Computes the effective server-enforced reach limit in blocks.
+@budget(max_heap_allocs: 0)
+pub fn server_reach_limit(cfg: TopConfig) -> f64 {
+    let d: f64 = if std.f64.is_finite(cfg.probe_distance) && cfg.probe_distance > 0.0f64 {
+        cfg.probe_distance
+    } else {
+        6.0f64
+    }
+    let capped: f64 = if d > SERVER_MAX_REACH { SERVER_MAX_REACH } else { d }
+    capped + SERVER_REACH_TOLERANCE
+}
+
+/// Returns `true` when `p` is within `max_dist` of block `(bx, by, bz)` center.
+@budget(max_heap_allocs: 0)
+pub fn block_within_reach(p: marrow.Vec3d, bx: i32, by: i32, bz: i32, max_dist: f64) -> bool {
+    if !std.f64.is_finite(p.x) || !std.f64.is_finite(p.y) || !std.f64.is_finite(p.z) {
+        return false
+    }
+    let dx: f64 = (bx.to_f64() + 0.5f64) - p.x
+    let dy: f64 = (by.to_f64() + 0.5f64) - (p.y + 1.0f64)
+    let dz: f64 = (bz.to_f64() + 0.5f64) - p.z
+    let d2: f64 = dx * dx + dy * dy + dz * dz
+    std.f64.is_finite(d2) && d2 <= max_dist * max_dist
+}
+
+/// Returns `true` when `p` is within `max_dist` of entity bounding box `[bb_min, bb_max]`.
+@budget(max_heap_allocs: 0)
+pub fn aabb_within_reach(p: marrow.Vec3d, bb_min: marrow.Vec3d, bb_max: marrow.Vec3d, max_dist: f64) -> bool {
+    if !std.f64.is_finite(p.x) || !std.f64.is_finite(p.y) || !std.f64.is_finite(p.z) {
+        return false
+    }
+    let py: f64 = p.y + 1.0f64
+    let cx: f64 = if p.x < bb_min.x { bb_min.x } else if p.x > bb_max.x { bb_max.x } else { p.x }
+    let cy: f64 = if py < bb_min.y { bb_min.y } else if py > bb_max.y { bb_max.y } else { py }
+    let cz: f64 = if p.z < bb_min.z { bb_min.z } else if p.z > bb_max.z { bb_max.z } else { p.z }
+    let dx: f64 = cx - p.x
+    let dy: f64 = cy - py
+    let dz: f64 = cz - p.z
+    let d2: f64 = dx * dx + dy * dy + dz * dz
+    std.f64.is_finite(d2) && d2 <= max_dist * max_dist
+}
+
+/// Resolves the server-authorized `ProbeMode` for `player_id`, or `.None` when denied.
+/// Prevents spoofing `DEBUG` without holding `creativeprobe` and enforces `needsProbe`.
+pub fn authorize_probe_mode(
+    needs_probe: u8,
+    requested: ProbeMode,
+    has_creative: bool,
+    has_probe: bool,
+) -> Option<ProbeMode> {
+    if has_creative && requested == .Debug {
+        return .Some(.Debug)
+    }
+    let mode: ProbeMode = if requested == .Debug { .Normal } else { requested }
+    if needs_probe == PROBE_NEEDEDHARD && !has_probe {
+        return .None
+    }
+    if needs_probe == PROBE_NEEDEDFOREXTENDED && !has_probe && mode == .Extended {
+        return .Some(.Normal)
+    }
+    .Some(mode)
+}
+
+priv fn player_is_alive(player_id: u32) -> bool needs { marrow.WorldRead } {
+    if marrow.WorldRead.player_vitals(player_id) is .Some(v) {
+        (v.flags & marrow.PLAYER_FLAG_DEAD) == 0u32 && v.health > 0.0f32
+    } else {
+        // Require a known player pose if vitals are not yet populated.
+        marrow.WorldRead.player_pose(player_id).is_some()
+    }
+}
+
+priv fn floor_div16(v: i32) -> i32 {
+    if v >= 0i32 { v / 16i32 } else { (v - 15i32) / 16i32 }
+}
+
+/// Handles a single decoded `C2sPacket` from `sender_id` with full server authority.
+pub fn server_handle_packet(
+    mut srv: ServerState,
+    sender_id: u32,
+    pkt: C2sPacket,
+) needs { marrow.Core, marrow.WorldRead, marrow.Data, marrow.Assets, marrow.Net } {
+    if sender_id == 0u32 {
+        return
+    }
+    let now_ns: u64 = marrow.Core.wall_time_ns()
+    if !rate_limit_allow(mut srv.rates, sender_id, now_ns) {
+        return
+    }
+    if !player_is_alive(sender_id) {
+        return
+    }
+    let p_dim: i32 = marrow.WorldRead.player_dim(sender_id)
+    let p_pos: marrow.Vec3d = marrow.WorldRead.player_pos(sender_id)
+    let reach: f64 = server_reach_limit(srv.cfg)
+    let has_cr: bool = has_creative_probe(sender_id)
+    let has_pr: bool = has_cr || has_probe_somewhere(sender_id)
+
+    match pkt {
+        .GetInfo { req } => {
+            if req.dim != p_dim {
+                return
+            }
+            if !block_within_reach(p_pos, req.x, req.y, req.z, reach) {
+                return
+            }
+            let .Some(mode) = authorize_probe_mode(srv.cfg.needs_probe, req.mode, has_cr, has_pr) else {
+                if encode_s2c_return_info(req.dim, req.x, req.y, req.z, .None) is .Some(bytes) {
+                    let _: bool = marrow.Net.send_player(sender_id, net_channel_s2c(), bytes.view_of())
+                }
+                return
+            }
+            let cx: i32 = floor_div16(req.x)
+            let cz: i32 = floor_div16(req.z)
+            if !marrow.WorldRead.is_loaded(req.dim, cx, cz) {
+                let err_info: ProbeInfo = ProbeInfo.new()
+                let _: u32 = probe_add_text(mut err_info, 0u32, label_styled("Error: ", .Error, "Chunk not loaded!"))
+                if encode_s2c_return_info(req.dim, req.x, req.y, req.z, .Some(move err_info)) is .Some(bytes) {
+                    let _: bool = marrow.Net.send_player(sender_id, net_channel_s2c(), bytes.view_of())
+                }
+                return
+            }
+            let info_opt: Option<ProbeInfo> = build_block_probe_info(
+                mut srv.catalog,
+                srv.cfg,
+                sender_id,
+                mode,
+                req.dim,
+                req.x,
+                req.y,
+                req.z,
+                req.face,
+            )
+            if encode_s2c_return_info(req.dim, req.x, req.y, req.z, info_opt) is .Some(bytes) {
+                let _: bool = marrow.Net.send_player(sender_id, net_channel_s2c(), bytes.view_of())
+            }
+        },
+        .GetEntityInfo { req } => {
+            if req.dim != p_dim {
+                return
+            }
+            let eid: ai.EntityId = ai.EntityId { bits: req.entity_bits }
+            let .Some(einfo) = marrow.WorldRead.entity_get(eid) else {
+                return
+            }
+            if einfo.dim != p_dim {
+                return
+            }
+            if !aabb_within_reach(p_pos, einfo.bb_min, einfo.bb_max, reach) {
+                return
+            }
+            let .Some(mode) = authorize_probe_mode(srv.cfg.needs_probe, req.mode, has_cr, has_pr) else {
+                if encode_s2c_return_entity_info(req.entity_bits, req.uuid_hi, req.uuid_lo, .None) is .Some(bytes) {
+                    let _: bool = marrow.Net.send_player(sender_id, net_channel_s2c(), bytes.view_of())
+                }
+                return
+            }
+            let info_opt: Option<ProbeInfo> = build_entity_probe_info(mut srv.catalog, srv.cfg, mode, eid, einfo)
+            if encode_s2c_return_entity_info(req.entity_bits, req.uuid_hi, req.uuid_lo, info_opt) is .Some(bytes) {
+                let _: bool = marrow.Net.send_player(sender_id, net_channel_s2c(), bytes.view_of())
+            }
+        },
+    }
+}
+
+/// Drains up to `MAX_C2S_DRAIN_PER_CALL` inbound C2S packets.
+pub fn server_drain_c2s(mut srv: ServerState) -> u32 needs { marrow.Core, marrow.WorldRead, marrow.Data, marrow.Assets, marrow.Net } {
+    let ch: u64 = net_channel_c2s()
+    let buf: [u8; 256] = [0u8; 256]
+    let handled: u32 = 0u32
+    while handled < MAX_C2S_DRAIN_PER_CALL {
+        let .Some((sender_id, total_len)) = marrow.Net.recv(ch, mut buf) else {
+            break
+        }
+        handled += 1u32
+        let n: u64 = total_len.to_u64()
+        if n > 0u64 && n <= MAX_C2S_BYTES {
+            if decode_c2s(buf[0u64..n]) is .Some(pkt) {
+                server_handle_packet(mut srv, sender_id, pkt)
+            }
+        }
+    }
+    handled
+}
+
+/// Attempts to grant the one-time `theoneprobe:probenote` to `player_id`.
+/// Returns `true` when finished (granted, already had, disabled, or full),
+/// or `false` when the player's UUID is not yet mirrored (retry on next tick).
+pub fn server_try_grant_note(mut srv: ServerState, player_id: u32) -> bool needs { marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    if !srv.cfg.spawn_note || player_id == 0u32 {
+        return true
+    }
+    let .Some((hi, lo)) = marrow.WorldRead.player_uuid(player_id) else {
+        return false
+    }
+    if hi == 0u64 && lo == 0u64 {
+        return false
+    }
+    if has_got_note(srv.got_note.view_of(), hi, lo) {
+        return true
+    }
+    // Find the first empty main-inventory slot (0..35), matching `Inventory.add`.
+    let slot: u16 = 0u16
+    while slot < MAIN_INV_SLOTS {
+        let cur: marrow.StackHandle = marrow.WorldRead.player_slot_get(player_id, slot)
+        if stack_is_empty(cur) {
+            let note: marrow.StackHandle = marrow.StackHandle {
+                key: resource.key_from_bits(hash_probe_note()),
+                amount: 1i64,
+                aux_val: 0u64,
+            }
+            if marrow.WorldWrite.set_player_slot(player_id, slot, note) {
+                if srv.got_note.len() < SAVE_NOTE_MAX_PLAYERS {
+                    srv.got_note.push((hi, lo))
+                    srv.got_note_dirty = true
+                    marrow.Save.mark_dirty()
+                }
+            }
+            return true
+        }
+        slot += 1u16
+    }
+    // Inventory full: leave unrecorded so a later login can try again (matches upstream).
+    true
+}
+
+/// Sends `S2C_SERVER_POLICY` to `player_id`.
+pub fn server_send_policy(srv: ServerState, player_id: u32) needs { marrow.Net } {
+    if player_id == 0u32 {
+        return
+    }
+    let pkt: Vec<u8> = encode_s2c_server_policy(srv.cfg.needs_probe)
+    let _: bool = marrow.Net.send_player(player_id, net_channel_s2c(), pkt.view_of())
+}
+
+/// Broadcasts `S2C_SERVER_POLICY` to all currently connected players.
+pub fn server_broadcast_policy(srv: ServerState) needs { marrow.WorldRead, marrow.Net } {
+    let ids: [u32; 64] = [0u32; 64]
+    let n: u32 = marrow.WorldRead.player_list(mut ids)
+    let pkt: Vec<u8> = encode_s2c_server_policy(srv.cfg.needs_probe)
+    let i: u64 = 0u64
+    while i < n.to_u64() && i < 64u64 {
+        if ids[i] != 0u32 {
+            let _: bool = marrow.Net.send_player(ids[i], net_channel_s2c(), pkt.view_of())
+        }
+        i += 1u64
+    }
+}
+
+/// Handles `HOOK_PLAYER_JOIN`.
+pub fn server_on_player_join(mut srv: ServerState, player_id: u32) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Save, marrow.Net } {
+    if player_id == 0u32 {
+        return
+    }
+    server_send_policy(srv, player_id)
+    if !server_try_grant_note(mut srv, player_id) && srv.pending_note_players.len() < 64u64 {
+        srv.pending_note_players.push((player_id, 40u8))
+    }
+}
+
+/// Handles `HOOK_PLAYER_LEAVE`.
+pub fn server_on_player_leave(mut srv: ServerState, player_id: u32) {
+    rate_limit_remove(mut srv.rates, player_id)
+    let i: u64 = 0u64
+    while i < srv.pending_note_players.len() {
+        if srv.pending_note_players[i].0 == player_id {
+            let last: u64 = srv.pending_note_players.len() - 1u64
+            if i < last {
+                srv.pending_note_players[i] = srv.pending_note_players[last]
+            }
+            let _: bool = try { let _ = srv.pending_note_players.pop()?; true } catch { NotFound { .. } => false }
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Advances pending first-join note grants on `HOOK_SERVER_TICK`.
+pub fn server_tick(mut srv: ServerState) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    if srv.pending_note_players.is_empty() {
+        return
+    }
+    let i: u64 = 0u64
+    while i < srv.pending_note_players.len() {
+        let (pid, left): (u32, u8) = srv.pending_note_players[i]
+        let done: bool = server_try_grant_note(mut srv, pid) || left <= 1u8
+        if done {
+            let last: u64 = srv.pending_note_players.len() - 1u64
+            if i < last {
+                srv.pending_note_players[i] = srv.pending_note_players[last]
+            }
+            let _: bool = try { let _ = srv.pending_note_players.pop()?; true } catch { NotFound { .. } => false }
+        } else {
+            srv.pending_note_players[i] = (pid, left - 1u8)
+            i += 1u64
+        }
+    }
+}
+
+/// Loads `playergotnote` from `marrow.Save` (fail-closed on missing or corrupt blobs).
+pub fn server_load_world(mut srv: ServerState) needs { marrow.Core, marrow.Save } {
+    srv.got_note.clear()
+    srv.got_note_dirty = false
+    srv.pending_note_players.clear()
+    srv.rates.clear()
+    catalog_reset_dynamic(mut srv.catalog)
+    srv.cfg = load_config()
+
+    let key: u64 = save_key_got_note()
+    let empty: [u8; 0] = []
+    let total: i64 = marrow.Save.load_blob(key, mut empty)
+    if total <= 0i64 {
+        return
+    }
+    let max_bytes: u64 = SAVE_NOTE_OVERHEAD + SAVE_NOTE_MAX_PLAYERS * 16u64
+    let want: u64 = total.to_u64()
+    if want > max_bytes {
+        marrow.Core.log(marrow.LogLevel.Warn, "Ignoring oversized playergotnote save blob")
+        return
+    }
+    let buf: Vec<u8> = Vec.filled<u8>(want, 0u8)
+    let got: i64 = marrow.Save.load_blob(key, mut buf.view_of_mut())
+    if got != total {
+        marrow.Core.log(marrow.LogLevel.Warn, "Failed to read playergotnote save blob")
+        return
+    }
+    if decode_got_note_blob(buf.view_of()) is .Some(list) {
+        srv.got_note = move list
+    } else {
+        marrow.Core.log(marrow.LogLevel.Warn, "Ignoring corrupt playergotnote save blob")
+    }
+}
+
+/// Saves `playergotnote` to `marrow.Save` when dirty (or non-empty).
+pub fn server_save_world(mut srv: ServerState) needs { marrow.Save } {
+    if !srv.got_note_dirty {
+        return
+    }
+    let bytes: Vec<u8> = encode_got_note_blob(srv.got_note.view_of())
+    if marrow.Save.save_blob(save_key_got_note(), bytes.view_of()) {
+        srv.got_note_dirty = false
+    }
+}
+
+/// Handles `HOOK_ITEM_ACTION` for `theoneprobe:probe` and `theoneprobe:probenote`.
+/// Returns `true` when consumed (and calls `Core.cancel_event()`).
+pub fn server_on_item_action(ev: marrow.EventContext) -> bool needs { marrow.Core, marrow.Net } {
+    if (ev.flags & marrow.EV_FLAG_ENTITY_INTERACT) != 0u32 {
+        return false
+    }
+    if ev.player_id == 0u32 {
+        return false
+    }
+    let sneaking: bool = (ev.flags & 1u32) != 0u32
+    if ev.item_hash == hash_probe() {
+        let pkt: Vec<u8> = encode_s2c_open_gui(GUI_CONFIG)
+        let _: bool = marrow.Net.send_player(ev.player_id, net_channel_s2c(), pkt.view_of())
+        marrow.Core.cancel_event()
+        return true
+    }
+    if ev.item_hash == hash_probe_note() {
+        let gui: u8 = if sneaking { GUI_CONFIG } else { GUI_NOTE }
+        let pkt: Vec<u8> = encode_s2c_open_gui(gui)
+        let _: bool = marrow.Net.send_player(ev.player_id, net_channel_s2c(), pkt.view_of())
+        marrow.Core.cancel_event()
+        return true
+    }
+    false
+}
+
+/// Parsed command outcome for unit testing and `server_on_command`.
+@derive(Copy, Eq)
+pub enum ParsedCommand {
+    /// Not a `theoneprobe` command.
+    Ignore,
+    /// Open `GuiConfig` for sender (perm >= 0).
+    OpenConfig,
+    /// Open `GuiNote` for sender (perm >= 0).
+    OpenNote,
+    /// Set server `needsProbe` to `mode` (`0..=3`, requires perm >= 2).
+    SetNeed { mode: u8 },
+    /// Recognized prefix with invalid arguments (consume & reject).
+    Invalid,
+}
+
+priv fn split_ws(s: str) -> Vec<str> {
+    let raw: [u8] = s
+    let out: Vec<str> = Vec.new<str>()
+    let i: u64 = 0u64
+    while i < raw.len() && out.len() < 8u64 {
+        while i < raw.len() && (raw[i] == ' ' || raw[i] == '\t') {
+            i += 1u64
+        }
+        let start: u64 = i
+        while i < raw.len() && raw[i] != ' ' && raw[i] != '\t' {
+            i += 1u64
+        }
+        if i > start {
+            out.push(slice_to_str_safe(raw[start..i]))
+        }
+    }
+    out
+}
+
+priv fn parse_need_arg(arg: str) -> Option<u8> {
+    if arg == "0" || arg == "notneeded" { .Some(PROBE_NOTNEEDED) }
+    else if arg == "1" || arg == "needed" { .Some(PROBE_NEEDED) }
+    else if arg == "2" || arg == "hard" { .Some(PROBE_NEEDEDHARD) }
+    else if arg == "3" || arg == "extended" { .Some(PROBE_NEEDEDFOREXTENDED) }
+    else { .None }
+}
+
+/// Parses a command line (with or without leading `/`) for `theoneprobe`.
+pub fn parse_top_command(raw_text: str) -> ParsedCommand {
+    if raw_text.len() > 256u64 {
+        return .Ignore
+    }
+    let t: str = raw_text.trim()
+    let rb: [u8] = t
+    let body: str = if rb.len() > 0u64 && rb[0u64] == '/' {
+        slice_to_str_safe(rb[1u64..rb.len()])
+    } else {
+        t
+    }
+    let toks: Vec<str> = split_ws(body)
+    if toks.is_empty() {
+        return .Ignore
+    }
+    let head: str = toks[0u64].clone()
+    if head == "topcfg" {
+        if toks.len() == 1u64 { .OpenConfig } else { .Invalid }
+    } else if head == "topneed" {
+        if toks.len() == 1u64 {
+            .OpenNote
+        } else if toks.len() == 2u64 {
+            match parse_need_arg(toks[1u64]) {
+                .Some(m) => .SetNeed { mode: m },
+                .None => .Invalid,
+            }
+        } else {
+            .Invalid
+        }
+    } else if head == "theoneprobe" || head == "top" {
+        if toks.len() < 2u64 {
+            return .Invalid
+        }
+        let sub: str = toks[1u64].clone()
+        if sub == "config" && toks.len() == 2u64 {
+            .OpenConfig
+        } else if sub == "need" && toks.len() == 2u64 {
+            .OpenNote
+        } else if sub == "need" && toks.len() == 3u64 {
+            match parse_need_arg(toks[2u64]) {
+                .Some(m) => .SetNeed { mode: m },
+                .None => .Invalid,
+            }
+        } else {
+            .Invalid
+        }
+    } else {
+        .Ignore
+    }
+}
+
+/// Handles `HOOK_COMMAND_EXEC`, enforcing `CommandEvent.perm_level`.
+/// Returns `true` when the command belonged to `theoneprobe` (and cancels vanilla dispatch).
+pub fn server_on_command(mut srv: ServerState, cmd: marrow.CommandEvent) -> bool needs { marrow.Core, marrow.WorldRead, marrow.Save, marrow.Net } {
+    match parse_top_command(cmd.text) {
+        .Ignore => false,
+        .OpenConfig => {
+            marrow.Core.cancel_event()
+            if cmd.sender_id != 0u32 {
+                let pkt: Vec<u8> = encode_s2c_open_gui(GUI_CONFIG)
+                let _: bool = marrow.Net.send_player(cmd.sender_id, net_channel_s2c(), pkt.view_of())
+            }
+            true
+        },
+        .OpenNote => {
+            marrow.Core.cancel_event()
+            if cmd.sender_id != 0u32 {
+                server_send_policy(srv, cmd.sender_id)
+                let pkt: Vec<u8> = encode_s2c_open_gui(GUI_NOTE)
+                let _: bool = marrow.Net.send_player(cmd.sender_id, net_channel_s2c(), pkt.view_of())
+            }
+            true
+        },
+        .SetNeed { mode } => {
+            marrow.Core.cancel_event()
+            if cmd.perm_level < PERM_LEVEL_SET_NEED {
+                marrow.Core.log(marrow.LogLevel.Warn, "Denied /theoneprobe need change: requires permission level 2")
+                return true
+            }
+            config_set_probe_needed(mut srv.cfg, mode)
+            server_broadcast_policy(srv)
+            true
+        },
+        .Invalid => {
+            marrow.Core.cancel_event()
+            true
+        },
+    }
+}

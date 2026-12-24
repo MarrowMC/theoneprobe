@@ -1,0 +1,739 @@
+namespace theoneprobe
+
+// Complete upstream configuration model (all 53+ COMMON and CLIENT keys),
+// the 4 upstream GuiConfig presets, and Save.cfg_get / Save.cfg_set persistence.
+
+/// A `<tag>=<display_name>` entry for `tooltypeTags` or `harvestabilityTags`.
+pub struct TagLabel {
+    /// Canonical `xxh64(tag_id, 0)`.
+    pub tag_hash: u64
+    /// Raw `ns:path` tag identifier.
+    pub tag_id: str
+    /// Display label (for example `"Pickaxe"` or `"Iron"`).
+    pub label: str
+}
+
+/// A compiled `blacklistEntities` pattern (`*`, `<modid>`, or `<modid>:<entityid>`).
+pub struct EntityPattern {
+    /// `0` = match all (`*`), `1` = match namespace, `2` = match exact `ns:path`.
+    pub kind: u8
+    /// Pattern text (empty for `*`, namespace for `1`, full `ns:path` for `2`).
+    pub value: str
+}
+
+/// One of the 4 built-in `GuiConfig` visual presets.
+@derive(Copy, Eq)
+pub enum PresetId {
+    /// Upstream `Default style` (`0xff999999`, `0x55006699`, thick `2`, offset `0`).
+    Default,
+    /// Upstream `WAILA style` (`0xff4503d0`, `0xff000000`, thick `1`, offset `1`).
+    Waila,
+    /// Upstream `Full transparent style` (`0`, `0`, thick `0`, offset `0`).
+    Transparent,
+    /// Upstream `Black & White style` (`0xffffffff`, `0xff000000`, thick `2`, offset `0`, monochrome text).
+    BlackAndWhite,
+}
+
+/// Returns the upstream display label of `p`.
+pub fn preset_name(p: PresetId) -> str {
+    match p {
+        .Default => "Default style",
+        .Waila => "WAILA style",
+        .Transparent => "Full transparent style",
+        .BlackAndWhite => "Black & White style",
+    }
+}
+
+/// Complete configuration matching upstream `Config.java` and `ProbeConfig.java`.
+pub struct TopConfig {
+    /// `0` not needed, `1` needed, `2` needed (hard server), `3` needed for extended.
+    pub needs_probe: u8
+    /// Automatically show extended info when holding `probe` in main hand.
+    pub extended_in_main: bool
+    /// Legacy Baubles toggle (kept for config parity; no-op without Baubles).
+    pub support_baubles: bool
+    /// Give first-time players a `probenote` on join.
+    pub spawn_note: bool
+    /// Show tamed wolf collar color.
+    pub show_collar_color: bool
+    /// Energy display mode: `0` off, `1` bar, `2` text.
+    pub show_rf: u8
+    /// Tank display mode: `0` off, `1` fluid bar, `2` bar, `3` text.
+    pub show_tank: u8
+    /// Energy number format.
+    pub rf_format: NumberFormat
+    /// Tank number format.
+    pub tank_format: NumberFormat
+    /// Client cache refresh interval in ms (`10..=100000`).
+    pub timeout_ms: i32
+    /// Delay before showing `"Waiting for server..."` in ms (`-1` disables, `..=100000`).
+    pub waiting_for_server_timeout_ms: i32
+    /// Max itemstack packet bytes to server (`-1..=32768`).
+    pub max_packet_to_server: i32
+    /// Probe raycast distance in blocks (`0.1..=200.0`).
+    pub probe_distance: f64
+    /// Show debug info when holding `creativeprobe`.
+    pub show_debug_info: bool
+    /// Merge equal stacks in the container contents overlay.
+    pub compact_equal_stacks: bool
+    /// Minimum ms between repeated error log lines (`1..=10000000`).
+    pub logging_throwable_timeout_ms: i32
+    /// RF/FE bar primary fill color (`0xAARRGGBB`).
+    pub rfbar_filled_color: u32
+    /// RF/FE bar alternate stripe color (`0xAARRGGBB`).
+    pub rfbar_alt_filled_color: u32
+    /// RF/FE bar border color (`0xAARRGGBB`).
+    pub rfbar_border_color: u32
+    /// Tank bar primary fill color (`0xAARRGGBB`).
+    pub tankbar_filled_color: u32
+    /// Tank bar alternate stripe color (`0xAARRGGBB`).
+    pub tankbar_alt_filled_color: u32
+    /// Tank bar border color (`0xAARRGGBB`).
+    pub tankbar_border_color: u32
+    /// Max distinct stacks for detailed chest view (`0..=20`).
+    pub show_item_detail_threshold: i32
+    /// Max total container slots to display without sneaking (`0..=1000`).
+    pub show_small_chest_without_sneaking: i32
+    /// Block IDs whose contents show without sneaking.
+    pub show_contents_without_sneaking: Vec<str>
+    /// Block IDs whose contents stay hidden unless sneaking.
+    pub dont_show_contents_unless_sneaking: Vec<str>
+    /// Item IDs whose NBT/components are omitted when sending pickBlock.
+    pub dont_send_nbt: Vec<str>
+    /// Entity blacklist patterns (`*`, `modid`, `modid:entityid`).
+    pub blacklist_entities: Vec<EntityPattern>
+    /// Entity IDs whose 3D preview is suppressed client-side.
+    pub render_blacklist: Vec<str>
+    /// Ordered `<tag>=<name>` tool-type block tags.
+    pub tooltype_tags: Vec<TagLabel>
+    /// Ordered `<tag>=<name>` harvest-tier block tags.
+    pub harvestability_tags: Vec<TagLabel>
+    /// Use vanilla-style 13x13 pixel-art checkmark/X icons (row 2 of `icons.png`).
+    pub harvest_style_vanilla: bool
+    /// Outer tooltip box placement and colors.
+    pub overlay: OverlayStyle
+    /// Hit liquids first during block raycast.
+    pub show_liquids: bool
+    /// Master HUD visibility toggle.
+    pub is_visible: bool
+    /// Require holding `toggle_visible` keybind to show HUD.
+    pub hold_key_to_make_visible: bool
+    /// Tooltip scale divisor (`1.0` default, `2.0` smaller; `0.4..=5.0`).
+    pub tooltip_scale: f32
+    /// Border color of the chest contents panel (`0xAARRGGBB`, `0` disables).
+    pub chest_contents_border_color: u32
+    /// Mining break progress mode: `0` off, `1` bar, `2` text.
+    pub show_break_progress: u8
+    /// Show mod name.
+    pub show_mod_name: ConfigMode
+    /// Show harvest tool/tier.
+    pub show_harvest_level: ConfigMode
+    /// Show whether held item can harvest the block.
+    pub show_can_be_harvested: ConfigMode
+    /// Show crop growth percentage.
+    pub show_crop_percentage: ConfigMode
+    /// Show container contents.
+    pub show_chest_contents: ConfigMode
+    /// Show detailed container contents (icon + name) under threshold.
+    pub show_chest_contents_detailed: ConfigMode
+    /// Show redstone power.
+    pub show_redstone: ConfigMode
+    /// Show mob health and armor.
+    pub show_mob_health: ConfigMode
+    /// Show baby mob growing time.
+    pub show_mob_growth: ConfigMode
+    /// Show mob potion effects.
+    pub show_mob_potion_effects: ConfigMode
+    /// Show lever, comparator, and repeater settings.
+    pub show_lever_setting: ConfigMode
+    /// Show fluid/chemical tank info.
+    pub show_tank_setting: ConfigMode
+    /// Show brewing stand fuel and brew time.
+    pub show_brew_stand_setting: ConfigMode
+    /// Show mob spawner entity.
+    pub show_mob_spawner_setting: ConfigMode
+    /// Show animal owner / tameable status.
+    pub show_animal_owner_setting: ConfigMode
+    /// Show horse jump height and speed.
+    pub show_horse_stat_setting: ConfigMode
+    /// Reveal infested (silverfish) blocks.
+    pub show_silverfish: ConfigMode
+    /// Show note block instrument and pitch.
+    pub show_noteblock: ConfigMode
+    /// Show player skull owner name.
+    pub show_skull_info: ConfigMode
+    /// 11 configured `TextStyleClass` strings indexed by `text_style_index`.
+    pub text_styles: Vec<str>
+}
+
+priv fn default_text_styles() -> Vec<str> {
+    let v: Vec<str> = Vec.with_capacity<str>(TEXT_STYLE_COUNT)
+    let i: u64 = 0u64
+    while i < TEXT_STYLE_COUNT {
+        if text_style_from_index(i) is .Some(cls) {
+            v.push(text_style_default(cls))
+        }
+        i += 1u64
+    }
+    v
+}
+
+priv fn make_tag_label(tag_id: str, label: str) -> TagLabel {
+    TagLabel {
+        tag_hash: std.hash.xxh64(tag_id, 0u64),
+        tag_id: tag_id.clone(),
+        label: label.clone(),
+    }
+}
+
+priv fn default_tooltype_tags() -> Vec<TagLabel> {
+    let v: Vec<TagLabel> = Vec.with_capacity<TagLabel>(4u64)
+    v.push(make_tag_label("minecraft:mineable/axe", "Axe"))
+    v.push(make_tag_label("minecraft:mineable/pickaxe", "Pickaxe"))
+    v.push(make_tag_label("minecraft:mineable/shovel", "Shovel"))
+    v.push(make_tag_label("minecraft:mineable/hoe", "Hoe"))
+    v
+}
+
+priv fn default_harvestability_tags() -> Vec<TagLabel> {
+    let v: Vec<TagLabel> = Vec.with_capacity<TagLabel>(6u64)
+    v.push(make_tag_label("c:needs_wood_tool", "Wood"))
+    v.push(make_tag_label("c:needs_gold_tool", "Gold"))
+    v.push(make_tag_label("minecraft:needs_stone_tool", "Stone"))
+    v.push(make_tag_label("minecraft:needs_iron_tool", "Iron"))
+    v.push(make_tag_label("minecraft:needs_diamond_tool", "Diamond"))
+    v.push(make_tag_label("c:needs_netherite_tool", "Netherite"))
+    v
+}
+
+priv fn default_show_without_sneaking() -> Vec<str> {
+    let v: Vec<str> = Vec.with_capacity<str>(2u64)
+    v.push("storagedrawers:basicdrawers")
+    v.push("storagedrawersextra:extra_drawers")
+    v
+}
+
+/// Constructs a `TopConfig` with exact upstream `26.4_neo-17.0.1` defaults.
+pub fn TopConfig.default() -> TopConfig {
+    TopConfig {
+        needs_probe: PROBE_NEEDEDFOREXTENDED,
+        extended_in_main: false,
+        support_baubles: true,
+        spawn_note: true,
+        show_collar_color: true,
+        show_rf: 1u8,
+        show_tank: 1u8,
+        rf_format: .Compact,
+        tank_format: .Compact,
+        timeout_ms: 300i32,
+        waiting_for_server_timeout_ms: 2000i32,
+        max_packet_to_server: 20000i32,
+        probe_distance: 6.0f64,
+        show_debug_info: true,
+        compact_equal_stacks: true,
+        logging_throwable_timeout_ms: 20000i32,
+        rfbar_filled_color: 0xFFDD_0000u32,
+        rfbar_alt_filled_color: 0xFF43_0000u32,
+        rfbar_border_color: 0xFF55_5555u32,
+        tankbar_filled_color: 0xFF00_00DDu32,
+        tankbar_alt_filled_color: 0xFF00_0043u32,
+        tankbar_border_color: 0xFF55_5555u32,
+        show_item_detail_threshold: 4i32,
+        show_small_chest_without_sneaking: 0i32,
+        show_contents_without_sneaking: default_show_without_sneaking(),
+        dont_show_contents_unless_sneaking: Vec.new<str>(),
+        dont_send_nbt: Vec.new<str>(),
+        blacklist_entities: Vec.new<EntityPattern>(),
+        render_blacklist: Vec.new<str>(),
+        tooltype_tags: default_tooltype_tags(),
+        harvestability_tags: default_harvestability_tags(),
+        harvest_style_vanilla: true,
+        overlay: overlay_style_default(),
+        show_liquids: false,
+        is_visible: true,
+        hold_key_to_make_visible: false,
+        tooltip_scale: 1.0f32,
+        chest_contents_border_color: 0xFF00_6699u32,
+        show_break_progress: 1u8,
+        show_mod_name: .Normal,
+        show_harvest_level: .Normal,
+        show_can_be_harvested: .Normal,
+        show_crop_percentage: .Normal,
+        show_chest_contents: .Extended,
+        show_chest_contents_detailed: .Extended,
+        show_redstone: .Normal,
+        show_mob_health: .Normal,
+        show_mob_growth: .Normal,
+        show_mob_potion_effects: .Extended,
+        show_lever_setting: .Normal,
+        show_tank_setting: .Extended,
+        show_brew_stand_setting: .Normal,
+        show_mob_spawner_setting: .Normal,
+        show_animal_owner_setting: .Extended,
+        show_horse_stat_setting: .Extended,
+        show_silverfish: .Not,
+        show_noteblock: .Normal,
+        show_skull_info: .Normal,
+        text_styles: default_text_styles(),
+    }
+}
+
+/// Parses a boolean config string (`true`/`1`/`on`/`yes` vs `false`/`0`/`off`/`no`).
+pub fn parse_bool_opt(raw: str, fallback: bool) -> bool {
+    let t: str = raw.trim()
+    if t == "true" || t == "TRUE" || t == "1" || t == "on" || t == "yes" {
+        true
+    } else if t == "false" || t == "FALSE" || t == "0" || t == "off" || t == "no" {
+        false
+    } else {
+        fallback
+    }
+}
+
+/// Parses a clamped `i32` config string.
+pub fn parse_i32_clamped(raw: str, fallback: i32, lo: i32, hi: i32) -> i32 {
+    let t: str = raw.trim()
+    if t.is_empty() {
+        return fallback
+    }
+    let parsed: Option<i64> = try {
+        .Some(std.num.parse_i64(t)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+    let .Some(v) = parsed else {
+        return fallback
+    }
+    if v < lo.to_i64() { lo }
+    else if v > hi.to_i64() { hi }
+    else { v.to_i32() }
+}
+
+/// Parses a clamped finite `f64` config string.
+pub fn parse_f64_clamped(raw: str, fallback: f64, lo: f64, hi: f64) -> f64 {
+    let t: str = raw.trim()
+    if t.is_empty() {
+        return fallback
+    }
+    let parsed: Option<f64> = try {
+        .Some(std.num.parse_f64(t)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    let .Some(v) = parsed else {
+        return fallback
+    }
+    if !std.f64.is_finite(v) { fallback }
+    else if v < lo { lo }
+    else if v > hi { hi }
+    else { v }
+}
+
+/// Parses a comma-separated list of non-empty trimmed identifiers (capped at 256).
+pub fn parse_csv_list(raw: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let t: str = raw.trim()
+    if t.is_empty() {
+        return out
+    }
+    let parts: Vec<str> = t.split(",")
+    let i: u64 = 0u64
+    while i < parts.len() && out.len() < 256u64 {
+        let item: str = parts[i].trim()
+        if !item.is_empty() {
+            out.push(move item)
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Parses a comma-separated `blacklistEntities` config string.
+pub fn parse_entity_blacklist(raw: str) -> Vec<EntityPattern> {
+    let items: Vec<str> = parse_csv_list(raw)
+    let out: Vec<EntityPattern> = Vec.with_capacity<EntityPattern>(items.len())
+    let i: u64 = 0u64
+    while i < items.len() {
+        let s: str = items[i].clone()
+        if s == "*" {
+            out.push(EntityPattern { kind: 0u8, value: "" })
+        } else if s.contains(":") {
+            out.push(EntityPattern { kind: 2u8, value: move s })
+        } else {
+            out.push(EntityPattern { kind: 1u8, value: move s })
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Parses a comma-separated `<tag>=<label>` list (capped at 128 entries).
+pub fn parse_tag_labels(raw: str) -> Vec<TagLabel> {
+    let items: Vec<str> = parse_csv_list(raw)
+    let out: Vec<TagLabel> = Vec.with_capacity<TagLabel>(items.len())
+    let i: u64 = 0u64
+    while i < items.len() && out.len() < 128u64 {
+        let s: str = items[i].clone()
+        let eq_opt: Option<u64> = try { .Some(s.find("=")?) } catch { NotFound { .. } => .None }
+        if eq_opt is .Some(eq) {
+            let rb: [u8] = s
+            let k: str = slice_to_str_safe(rb[0u64..eq]).trim()
+            let v: str = slice_to_str_safe(rb[eq + 1u64..rb.len()]).trim()
+            if !k.is_empty() && !v.is_empty() {
+                out.push(make_tag_label(k, v))
+            }
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Returns `true` when `list` contains `target`.
+pub fn str_list_contains(list: [str], target: str) -> bool {
+    let i: u64 = 0u64
+    while i < list.len() {
+        if list[i] == target {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Returns `true` when `entity_id` (`"ns:path"`) matches any pattern in `cfg.blacklist_entities`.
+pub fn is_entity_blacklisted(cfg: TopConfig, entity_id: str) -> bool {
+    if cfg.blacklist_entities.is_empty() || entity_id.is_empty() {
+        return false
+    }
+    let ns: str = id_namespace(entity_id)
+    let i: u64 = 0u64
+    while i < cfg.blacklist_entities.len() {
+        let k: u8 = cfg.blacklist_entities[i].kind
+        if k == 0u8 {
+            return true
+        } else if k == 1u8 {
+            if cfg.blacklist_entities[i].value == ns {
+                return true
+            }
+        } else if cfg.blacklist_entities[i].value == entity_id {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Returns `true` when `entity_id` is in `cfg.render_blacklist`.
+pub fn is_entity_render_blacklisted(cfg: TopConfig, entity_id: str) -> bool {
+    str_list_contains(cfg.render_blacklist.view_of(), entity_id)
+}
+
+/// Extracts the namespace before `':'` (defaulting to `"minecraft"`).
+pub fn id_namespace(id: str) -> str {
+    let raw: [u8] = id
+    let i: u64 = 0u64
+    while i < raw.len() {
+        if raw[i] == ':' {
+            return slice_to_str_safe(raw[0u64..i])
+        }
+        i += 1u64
+    }
+    "minecraft"
+}
+
+/// Extracts the path after `':'` (or the whole string if no `':'`).
+pub fn id_path(id: str) -> str {
+    let raw: [u8] = id
+    let i: u64 = 0u64
+    while i < raw.len() {
+        if raw[i] == ':' {
+            return slice_to_str_safe(raw[i + 1u64..raw.len()])
+        }
+        i += 1u64
+    }
+    id.clone()
+}
+
+priv fn cfg_color(key: str, fallback: u32) -> u32 needs { marrow.Save } {
+    let raw: str = marrow.Save.cfg_get(key, "")
+    if raw.trim().is_empty() { fallback } else { parse_hex_argb(raw) }
+}
+
+priv fn cfg_mode(key: str, fallback: ConfigMode) -> ConfigMode needs { marrow.Save } {
+    let raw: str = marrow.Save.cfg_get(key, "")
+    if raw.trim().is_empty() { fallback } else { parse_config_mode(raw, fallback) }
+}
+
+priv fn cfg_bool(key: str, fallback: bool) -> bool needs { marrow.Save } {
+    let raw: str = marrow.Save.cfg_get(key, "")
+    if raw.trim().is_empty() { fallback } else { parse_bool_opt(raw, fallback) }
+}
+
+priv fn cfg_i32(key: str, fallback: i32, lo: i32, hi: i32) -> i32 needs { marrow.Save } {
+    let raw: str = marrow.Save.cfg_get(key, "")
+    parse_i32_clamped(raw, fallback, lo, hi)
+}
+
+/// Loads all configuration keys from `marrow.Save` (scoped to `theoneprobe.*`).
+pub fn load_config() -> TopConfig needs { marrow.Save } {
+    let c: TopConfig = TopConfig.default()
+    c.needs_probe = cfg_i32("needsProbe", c.needs_probe.to_i32(), 0i32, 3i32).to_u8()
+    c.extended_in_main = cfg_bool("extendedInMain", c.extended_in_main)
+    c.support_baubles = cfg_bool("supportBaubles", c.support_baubles)
+    c.spawn_note = cfg_bool("spawnNote", c.spawn_note)
+    c.show_collar_color = cfg_bool("showCollarColor", c.show_collar_color)
+    c.show_rf = cfg_i32("showRF", c.show_rf.to_i32(), 0i32, 2i32).to_u8()
+    c.show_tank = cfg_i32("showTank", c.show_tank.to_i32(), 0i32, 3i32).to_u8()
+    c.rf_format = parse_number_format(marrow.Save.cfg_get("rfFormat", ""), c.rf_format)
+    c.tank_format = parse_number_format(marrow.Save.cfg_get("tankFormat", ""), c.tank_format)
+    c.timeout_ms = cfg_i32("timeout", c.timeout_ms, 10i32, 100_000i32)
+    c.waiting_for_server_timeout_ms = cfg_i32("waitingForServerTimeout", c.waiting_for_server_timeout_ms, -1i32, 100_000i32)
+    c.max_packet_to_server = cfg_i32("maxPacketToServer", c.max_packet_to_server, -1i32, 32_768i32)
+    c.probe_distance = parse_f64_clamped(marrow.Save.cfg_get("probeDistance", ""), c.probe_distance, 0.1f64, 200.0f64)
+    c.show_debug_info = cfg_bool("showDebugInfo", c.show_debug_info)
+    c.compact_equal_stacks = cfg_bool("compactEqualStacks", c.compact_equal_stacks)
+    c.logging_throwable_timeout_ms = cfg_i32("loggingThrowableTimeout", c.logging_throwable_timeout_ms, 1i32, 10_000_000i32)
+
+    c.rfbar_filled_color = cfg_color("rfbarFilledColor", c.rfbar_filled_color)
+    c.rfbar_alt_filled_color = cfg_color("rfbarAlternateFilledColor", c.rfbar_alt_filled_color)
+    c.rfbar_border_color = cfg_color("rfbarBorderColor", c.rfbar_border_color)
+    c.tankbar_filled_color = cfg_color("tankbarFilledColor", c.tankbar_filled_color)
+    c.tankbar_alt_filled_color = cfg_color("tankbarAlternateFilledColor", c.tankbar_alt_filled_color)
+    c.tankbar_border_color = cfg_color("tankbarBorderColor", c.tankbar_border_color)
+
+    c.show_item_detail_threshold = cfg_i32("showItemDetailThresshold", c.show_item_detail_threshold, 0i32, 20i32)
+    c.show_small_chest_without_sneaking = cfg_i32("showSmallChestContentsWithoutSneaking", c.show_small_chest_without_sneaking, 0i32, 1000i32)
+
+    let sentinel: str = "\u{0001}__unset__"
+    let raw_show: str = marrow.Save.cfg_get("showContentsWithoutSneaking", sentinel)
+    if raw_show != sentinel {
+        c.show_contents_without_sneaking = parse_csv_list(raw_show)
+    }
+    let raw_dont: str = marrow.Save.cfg_get("dontShowContentsUnlessSneaking", "")
+    if !raw_dont.trim().is_empty() {
+        c.dont_show_contents_unless_sneaking = parse_csv_list(raw_dont)
+    }
+    let raw_nbt: str = marrow.Save.cfg_get("dontSendNBT", "")
+    if !raw_nbt.trim().is_empty() {
+        c.dont_send_nbt = parse_csv_list(raw_nbt)
+    }
+    let raw_bl: str = marrow.Save.cfg_get("blacklistEntities", "")
+    if !raw_bl.trim().is_empty() {
+        c.blacklist_entities = parse_entity_blacklist(raw_bl)
+    }
+    let raw_rbl: str = marrow.Save.cfg_get("renderBlacklist", "")
+    if !raw_rbl.trim().is_empty() {
+        c.render_blacklist = parse_csv_list(raw_rbl)
+    }
+    let raw_tt: str = marrow.Save.cfg_get("tooltypeTags", sentinel)
+    if raw_tt != sentinel {
+        c.tooltype_tags = parse_tag_labels(raw_tt)
+    }
+    let raw_ht: str = marrow.Save.cfg_get("harvestabilityTags", sentinel)
+    if raw_ht != sentinel {
+        c.harvestability_tags = parse_tag_labels(raw_ht)
+    }
+    c.harvest_style_vanilla = cfg_bool("harvestStyleVanilla", c.harvest_style_vanilla)
+
+    c.overlay.left_x = cfg_i32("boxLeftX", c.overlay.left_x, -1i32, 10_000i32)
+    c.overlay.right_x = cfg_i32("boxRightX", c.overlay.right_x, -1i32, 10_000i32)
+    c.overlay.top_y = cfg_i32("boxTopY", c.overlay.top_y, -1i32, 10_000i32)
+    c.overlay.bottom_y = cfg_i32("boxBottomY", c.overlay.bottom_y, -1i32, 10_000i32)
+    c.overlay.border_color_argb = cfg_color("boxBorderColor", c.overlay.border_color_argb)
+    c.overlay.box_color_argb = cfg_color("boxFillColor", c.overlay.box_color_argb)
+    c.overlay.border_thickness = cfg_i32("boxThickness", c.overlay.border_thickness, 0i32, 20i32)
+    c.overlay.border_offset = cfg_i32("boxOffset", c.overlay.border_offset, 0i32, 20i32)
+
+    c.show_liquids = cfg_bool("showLiquids", c.show_liquids)
+    c.is_visible = cfg_bool("isVisible", c.is_visible)
+    c.hold_key_to_make_visible = cfg_bool("holdKeyToMakeVisible", c.hold_key_to_make_visible)
+    c.tooltip_scale = parse_f64_clamped(marrow.Save.cfg_get("tooltipScale", ""), 1.0f64, 0.4f64, 5.0f64).to_f32()
+    c.chest_contents_border_color = cfg_color("chestContentsBorderColor", c.chest_contents_border_color)
+    c.show_break_progress = cfg_i32("showBreakProgress", c.show_break_progress.to_i32(), 0i32, 2i32).to_u8()
+
+    c.show_mod_name = cfg_mode("showModName", c.show_mod_name)
+    c.show_harvest_level = cfg_mode("showHarvestLevel", c.show_harvest_level)
+    c.show_can_be_harvested = cfg_mode("showCanBeHarvested", c.show_can_be_harvested)
+    c.show_crop_percentage = cfg_mode("showCropPercentage", c.show_crop_percentage)
+    c.show_chest_contents = cfg_mode("showChestContents", c.show_chest_contents)
+    c.show_chest_contents_detailed = cfg_mode("showChestContentsDetailed", c.show_chest_contents_detailed)
+    c.show_redstone = cfg_mode("showRedstone", c.show_redstone)
+    c.show_mob_health = cfg_mode("showMobHealth", c.show_mob_health)
+    c.show_mob_growth = cfg_mode("showMobGrowth", c.show_mob_growth)
+    c.show_mob_potion_effects = cfg_mode("showMobPotionEffects", c.show_mob_potion_effects)
+    c.show_lever_setting = cfg_mode("showLeverSetting", c.show_lever_setting)
+    c.show_tank_setting = cfg_mode("showTankSetting", c.show_tank_setting)
+    c.show_brew_stand_setting = cfg_mode("showBrewStandSetting", c.show_brew_stand_setting)
+    c.show_mob_spawner_setting = cfg_mode("showMobSpawnerSetting", c.show_mob_spawner_setting)
+    c.show_animal_owner_setting = cfg_mode("showAnimalOwnerSetting", c.show_animal_owner_setting)
+    c.show_horse_stat_setting = cfg_mode("showHorseStatSetting", c.show_horse_stat_setting)
+    c.show_silverfish = cfg_mode("showSilverfish", c.show_silverfish)
+    c.show_noteblock = cfg_mode("showNoteblock", c.show_noteblock)
+    c.show_skull_info = cfg_mode("showSkullInfo", c.show_skull_info)
+
+    let i: u64 = 0u64
+    while i < TEXT_STYLE_COUNT {
+        if text_style_from_index(i) is .Some(cls) {
+            let key: str = "style.${text_style_readable_name(cls)}"
+            let val: str = marrow.Save.cfg_get(key, "")
+            if !val.trim().is_empty() {
+                c.text_styles[i] = val.trim()
+            }
+        }
+        i += 1u64
+    }
+    c
+}
+
+priv fn bool_str(v: bool) -> str {
+    if v { "true" } else { "false" }
+}
+
+/// Sets and persists the tooltip box anchor coordinates.
+pub fn config_set_pos(mut cfg: TopConfig, left_x: i32, top_y: i32, right_x: i32, bottom_y: i32) needs { marrow.Save } {
+    cfg.overlay.left_x = std.num.clamp(left_x, -1i32, 10_000i32)
+    cfg.overlay.top_y = std.num.clamp(top_y, -1i32, 10_000i32)
+    cfg.overlay.right_x = std.num.clamp(right_x, -1i32, 10_000i32)
+    cfg.overlay.bottom_y = std.num.clamp(bottom_y, -1i32, 10_000i32)
+    marrow.Save.cfg_set("boxLeftX", "${cfg.overlay.left_x}")
+    marrow.Save.cfg_set("boxTopY", "${cfg.overlay.top_y}")
+    marrow.Save.cfg_set("boxRightX", "${cfg.overlay.right_x}")
+    marrow.Save.cfg_set("boxBottomY", "${cfg.overlay.bottom_y}")
+}
+
+/// Sets and persists `tooltipScale` (clamped to `0.4..=5.0`).
+pub fn config_set_scale(mut cfg: TopConfig, scale: f32) needs { marrow.Save } {
+    let s: f32 = if !std.f32.is_finite(scale) { 1.0f32 }
+        else if scale < 0.4f32 { 0.4f32 }
+        else if scale > 5.0f32 { 5.0f32 }
+        else { scale }
+    cfg.tooltip_scale = s
+    marrow.Save.cfg_set("tooltipScale", format_two_decimals(s.to_f64()))
+}
+
+/// Sets and persists box border thickness, colors (`0xAARRGGBB`), and offset.
+pub fn config_set_box_style(mut cfg: TopConfig, thickness: i32, border_argb: u32, fill_argb: u32, offset: i32) needs { marrow.Save } {
+    cfg.overlay.border_thickness = std.num.clamp(thickness, 0i32, 20i32)
+    cfg.overlay.border_color_argb = border_argb
+    cfg.overlay.box_color_argb = fill_argb
+    cfg.overlay.border_offset = std.num.clamp(offset, 0i32, 20i32)
+    marrow.Save.cfg_set("boxThickness", "${cfg.overlay.border_thickness}")
+    marrow.Save.cfg_set("boxBorderColor", format_hex_argb(border_argb))
+    marrow.Save.cfg_set("boxFillColor", format_hex_argb(fill_argb))
+    marrow.Save.cfg_set("boxOffset", "${cfg.overlay.border_offset}")
+}
+
+/// Sets and persists a single `TextStyleClass` entry.
+pub fn config_set_text_style(mut cfg: TopConfig, cls: TextStyleClass, spec: str) needs { marrow.Save } {
+    let idx: u64 = text_style_index(cls)
+    while cfg.text_styles.len() < TEXT_STYLE_COUNT {
+        cfg.text_styles.push("white")
+    }
+    cfg.text_styles[idx] = spec.clone()
+    let key: str = "style.${text_style_readable_name(cls)}"
+    marrow.Save.cfg_set(key, spec)
+}
+
+/// Applies one of the 4 upstream `GuiConfig` presets in memory and persists it.
+pub fn config_apply_preset(mut cfg: TopConfig, preset: PresetId) needs { marrow.Save } {
+    // Reset all 11 text styles to upstream defaults first (matches GuiConfig.applyPreset).
+    let i: u64 = 0u64
+    while i < TEXT_STYLE_COUNT {
+        if text_style_from_index(i) is .Some(cls) {
+            config_set_text_style(mut cfg, cls, text_style_default(cls))
+        }
+        i += 1u64
+    }
+    match preset {
+        .Default => config_set_box_style(mut cfg, 2i32, 0xFF99_9999u32, 0x5500_6699u32, 0i32),
+        .Waila => config_set_box_style(mut cfg, 1i32, 0xFF45_03D0u32, 0xFF00_0000u32, 1i32),
+        .Transparent => config_set_box_style(mut cfg, 0i32, 0x0000_0000u32, 0x0000_0000u32, 0i32),
+        .BlackAndWhite => {
+            config_set_box_style(mut cfg, 2i32, 0xFFFF_FFFFu32, 0xFF00_0000u32, 0i32)
+            config_set_text_style(mut cfg, .ModName, "white,italic")
+            config_set_text_style(mut cfg, .Name, "white,bold")
+            config_set_text_style(mut cfg, .Info, "white")
+            config_set_text_style(mut cfg, .InfoImp, "white,bold")
+            config_set_text_style(mut cfg, .Warning, "white")
+            config_set_text_style(mut cfg, .Error, "white,underline")
+            config_set_text_style(mut cfg, .Obsolete, "white,strikethrough")
+            config_set_text_style(mut cfg, .Label, "white,underline")
+            config_set_text_style(mut cfg, .Ok, "white")
+            config_set_text_style(mut cfg, .Progress, "white")
+            config_set_text_style(mut cfg, .Highlighted, "white")
+        },
+    }
+}
+
+/// Returns `true` when `cfg.overlay` matches `preset`'s box style.
+@budget(max_heap_allocs: 0)
+pub fn config_matches_preset(cfg: TopConfig, preset: PresetId) -> bool {
+    let o: OverlayStyle = cfg.overlay
+    match preset {
+        .Default => o.border_thickness == 2i32 && o.border_color_argb == 0xFF99_9999u32 && o.box_color_argb == 0x5500_6699u32 && o.border_offset == 0i32,
+        .Waila => o.border_thickness == 1i32 && o.border_color_argb == 0xFF45_03D0u32 && o.box_color_argb == 0xFF00_0000u32 && o.border_offset == 1i32,
+        .Transparent => o.border_thickness == 0i32 && o.border_color_argb == 0u32 && o.box_color_argb == 0u32 && o.border_offset == 0i32,
+        .BlackAndWhite => o.border_thickness == 2i32 && o.border_color_argb == 0xFFFF_FFFFu32 && o.box_color_argb == 0xFF00_0000u32 && o.border_offset == 0i32,
+    }
+}
+
+/// Sets and persists `needsProbe` (`0..=3`).
+pub fn config_set_probe_needed(mut cfg: TopConfig, mode: u8) needs { marrow.Save } {
+    let clamped: u8 = if mode > 3u8 { PROBE_NEEDEDFOREXTENDED } else { mode }
+    cfg.needs_probe = clamped
+    marrow.Save.cfg_set("needsProbe", "${clamped}")
+}
+
+/// Sets and persists `showLiquids`.
+pub fn config_set_liquids(mut cfg: TopConfig, v: bool) needs { marrow.Save } {
+    cfg.show_liquids = v
+    marrow.Save.cfg_set("showLiquids", bool_str(v))
+}
+
+/// Sets and persists `isVisible`.
+pub fn config_set_visible(mut cfg: TopConfig, v: bool) needs { marrow.Save } {
+    cfg.is_visible = v
+    marrow.Save.cfg_set("isVisible", bool_str(v))
+}
+
+/// Sets and persists `compactEqualStacks`.
+pub fn config_set_compact(mut cfg: TopConfig, v: bool) needs { marrow.Save } {
+    cfg.compact_equal_stacks = v
+    marrow.Save.cfg_set("compactEqualStacks", bool_str(v))
+}
+
+/// Sets and persists `extendedInMain`.
+pub fn config_set_extended_in_main(mut cfg: TopConfig, v: bool) needs { marrow.Save } {
+    cfg.extended_in_main = v
+    marrow.Save.cfg_set("extendedInMain", bool_str(v))
+}
+
+/// Sets and persists `showBreakProgress` (`0..=2`).
+pub fn config_set_break_progress(mut cfg: TopConfig, v: u8) needs { marrow.Save } {
+    let clamped: u8 = if v > 2u8 { 0u8 } else { v }
+    cfg.show_break_progress = clamped
+    marrow.Save.cfg_set("showBreakProgress", "${clamped}")
+}
+
+/// Handles a `toggle_liquids` keybind press.
+pub fn handle_toggle_liquids(mut cfg: TopConfig) needs { marrow.Save } {
+    config_set_liquids(mut cfg, !cfg.show_liquids)
+}
+
+/// Handles a `toggle_visible` keybind press (ignored when `holdKeyToMakeVisible` is `true`).
+pub fn handle_toggle_visible(mut cfg: TopConfig) needs { marrow.Save } {
+    if !cfg.hold_key_to_make_visible {
+        config_set_visible(mut cfg, !cfg.is_visible)
+    }
+}
+
+/// Evaluates whether the HUD should be visible given `toggle_key_down`.
+@budget(max_heap_allocs: 0)
+pub fn is_hud_visibility_enabled(cfg: TopConfig, toggle_key_down: bool) -> bool {
+    if cfg.hold_key_to_make_visible {
+        toggle_key_down
+    } else {
+        cfg.is_visible
+    }
+}

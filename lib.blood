@@ -1,0 +1,230 @@
+namespace theoneprobe
+
+// Unofficial Marrow port of McJtyMods/TheOneProbe (MIT, 26.4_neo-17.0.1).
+//
+// Anchors `LiveState` behind an 8-byte `std.Box<LiveState>` inside SDK v3
+// `marrow.StateLease<LiveAnchor>` so Windows JVM render-thread hook stack
+// frames stay tiny. `client` and `server` substates never share gameplay data
+// directly; all probe data and GUI opens travel over `marrow.Net`.
+
+priv const LIVE_TAG: u64 = 0x544F_505F_4C49_5631u64
+priv const LIVE_GEN: u64 = 1u64
+
+/// Heap-allocated mod state with isolated client and server halves.
+pub struct LiveState {
+    /// Client-side session, cache, config, and UI state.
+    pub client: ClientState
+    /// Server-side authoritative config, rate limits, and `playergotnote` state.
+    pub server: ServerState
+}
+
+/// Compact `std.hot` anchor holding only a tag, generation, and `std.Box<LiveState>`.
+pub struct LiveAnchor {
+    /// Layout magic tag.
+    pub tag: u64
+    /// Layout generation counter.
+    pub generation: u64
+    /// Boxed heap state (8-byte pointer; never placed inline on hook stacks).
+    pub inner: std.Box<LiveState>
+}
+
+priv fn fresh_anchor() -> LiveAnchor {
+    LiveAnchor {
+        tag: LIVE_TAG,
+        generation: LIVE_GEN,
+        inner: std.Box.new<LiveState>(LiveState {
+            client: ClientState.new(),
+            server: ServerState.new(),
+        }),
+    }
+}
+
+priv fn ensure_valid(mut a: LiveAnchor) {
+    if a.tag != LIVE_TAG || a.generation != LIVE_GEN {
+        a = fresh_anchor()
+    }
+}
+
+/// Lifecycle `.Init` hook: initializes boxed state and loads config from `marrow.Save`.
+pub fn on_init() needs { marrow.Core, marrow.Save } {
+    let .Some(lease) = marrow.state_claim<LiveAnchor>(|| fresh_anchor()) else {
+        return
+    }
+    ensure_valid(mut lease.value)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    sl[0u64].client.cfg = load_config()
+    sl[0u64].server.cfg = load_config()
+    marrow.state_release<LiveAnchor>(move lease)
+}
+
+/// Lifecycle `.Shutdown` hook: clears session state, flushes save data, and drops the anchor.
+pub fn on_shutdown() needs { marrow.Core, marrow.Save } {
+    if marrow.state_try_claim<LiveAnchor>() is .Ready { lease } {
+        if lease.value.tag == LIVE_TAG && lease.value.generation == LIVE_GEN {
+            let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+            client_reset_session(mut sl[0u64].client)
+            server_save_world(mut sl[0u64].server)
+        }
+        marrow.state_release<LiveAnchor>(move lease)
+    }
+    marrow.state_drop<LiveAnchor>()
+}
+
+/// Shared `.ConfigReload` hook: reloads client and server configs from `marrow.Save`.
+pub fn on_config_reload() needs { marrow.Core, marrow.Save } {
+    let .Some(lease) = marrow.state_claim<LiveAnchor>(|| fresh_anchor()) else {
+        return
+    }
+    ensure_valid(mut lease.value)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    sl[0u64].client.cfg = load_config()
+    sl[0u64].server.cfg = load_config()
+    marrow.state_release<LiveAnchor>(move lease)
+}
+
+/// Client `.ClientTick` hook: drains S2C packets and steps screen open/close state.
+pub fn on_client_tick() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Net } {
+    let .Some(lease) = marrow.state_claim<LiveAnchor>(|| fresh_anchor()) else {
+        return
+    }
+    ensure_valid(mut lease.value)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    let _: u32 = client_drain_s2c(mut sl[0u64].client)
+    client_step_screen_state(mut sl[0u64].client)
+    marrow.state_release<LiveAnchor>(move lease)
+}
+
+/// Server `.ServerTick` hook: retries pending first-join notes and drains C2S packets.
+pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Assets, marrow.Net, marrow.Save } {
+    let .Some(lease) = marrow.state_claim<LiveAnchor>(|| fresh_anchor()) else {
+        return
+    }
+    ensure_valid(mut lease.value)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    server_tick(mut sl[0u64].server)
+    let _: u32 = server_drain_c2s(mut sl[0u64].server)
+    marrow.state_release<LiveAnchor>(move lease)
+}
+
+/// Client `.Hud2d` hook: renders `GuiConfig`, `GuiNote`, or the live probe overlay.
+pub fn on_hud_2d() needs {
+    marrow.Core,
+    marrow.Input,
+    marrow.Ui,
+    marrow.WorldRead,
+    marrow.Data,
+    marrow.Assets,
+    marrow.Net,
+    marrow.Save,
+} {
+    let .Some(lease) = marrow.state_claim<LiveAnchor>(|| fresh_anchor()) else {
+        return
+    }
+    ensure_valid(mut lease.value)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    let prev_np: u8 = sl[0u64].client.cfg.needs_probe
+    let prev_cmp: bool = sl[0u64].client.cfg.compact_equal_stacks
+    client_render_hud(mut sl[0u64].client)
+    // In singleplayer (integrated server sharing local config), keep server cfg in sync
+    // when the player changes local options in GuiNote/GuiConfig (never overrides NEEDEDHARD).
+    if sl[0u64].client.cfg.needs_probe != prev_np && sl[0u64].server.cfg.needs_probe != PROBE_NEEDEDHARD {
+        sl[0u64].server.cfg.needs_probe = sl[0u64].client.cfg.needs_probe
+    }
+    if sl[0u64].client.cfg.compact_equal_stacks != prev_cmp {
+        sl[0u64].server.cfg.compact_equal_stacks = sl[0u64].client.cfg.compact_equal_stacks
+    }
+    marrow.state_release<LiveAnchor>(move lease)
+}
+
+/// Server `.NetC2s` hook: processes inbound block and entity probe requests.
+pub fn on_net_c2s() -> u32 needs { marrow.Core, marrow.WorldRead, marrow.Data, marrow.Assets, marrow.Net } {
+    let .Some(lease) = marrow.state_claim<LiveAnchor>(|| fresh_anchor()) else {
+        return 0u32
+    }
+    ensure_valid(mut lease.value)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    let n: u32 = server_drain_c2s(mut sl[0u64].server)
+    marrow.state_release<LiveAnchor>(move lease)
+    n
+}
+
+/// Client `.NetS2c` hook: processes inbound probe responses, GUI opens, and server policy.
+pub fn on_net_s2c() -> u32 needs { marrow.Core, marrow.Net } {
+    let .Some(lease) = marrow.state_claim<LiveAnchor>(|| fresh_anchor()) else {
+        return 0u32
+    }
+    ensure_valid(mut lease.value)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    let n: u32 = client_drain_s2c(mut sl[0u64].client)
+    marrow.state_release<LiveAnchor>(move lease)
+    n
+}
+
+/// Server `.PlayerJoin` hook: syncs server policy and grants first-join `probenote`.
+pub fn on_player_join() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save, marrow.Net } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    let .Some(lease) = marrow.state_claim<LiveAnchor>(|| fresh_anchor()) else {
+        return
+    }
+    ensure_valid(mut lease.value)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    server_on_player_join(mut sl[0u64].server, ev.player_id)
+    marrow.state_release<LiveAnchor>(move lease)
+}
+
+/// Server `.PlayerLeave` hook: evicts per-player rate-limit and pending-note entries.
+pub fn on_player_leave() needs { marrow.Core } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    let .Ready { lease } = marrow.state_try_claim<LiveAnchor>() else {
+        return
+    }
+    if lease.value.tag == LIVE_TAG && lease.value.generation == LIVE_GEN {
+        let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+        server_on_player_leave(mut sl[0u64].server, ev.player_id)
+    }
+    marrow.state_release<LiveAnchor>(move lease)
+}
+
+/// Server `.WorldLoad` hook: clears transient UI/cache state and loads `playergotnote`.
+pub fn on_world_load() needs { marrow.Core, marrow.Save } {
+    let .Some(lease) = marrow.state_claim<LiveAnchor>(|| fresh_anchor()) else {
+        return
+    }
+    ensure_valid(mut lease.value)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    client_reset_session(mut sl[0u64].client)
+    sl[0u64].client.cfg = load_config()
+    server_load_world(mut sl[0u64].server)
+    marrow.state_release<LiveAnchor>(move lease)
+}
+
+/// Server `.WorldSave` hook: persists dirty `playergotnote` UUIDs.
+pub fn on_world_save() needs { marrow.Core, marrow.Save } {
+    let .Ready { lease } = marrow.state_try_claim<LiveAnchor>() else {
+        return
+    }
+    if lease.value.tag == LIVE_TAG && lease.value.generation == LIVE_GEN {
+        let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+        server_save_world(mut sl[0u64].server)
+    }
+    marrow.state_release<LiveAnchor>(move lease)
+}
+
+/// Server `.ItemAction` hook: opens `GuiConfig` / `GuiNote` when using `probe` or `probenote`.
+pub fn on_item_action() -> bool needs { marrow.Core, marrow.Net } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    server_on_item_action(ev)
+}
+
+/// Server `.CommandExec` hook: handles `/theoneprobe`, `/top`, `/topcfg`, and `/topneed`.
+pub fn on_command_exec() -> bool needs { marrow.Core, marrow.WorldRead, marrow.Save, marrow.Net } {
+    let cmd: marrow.CommandEvent = marrow.current_command_event()
+    let .Some(lease) = marrow.state_claim<LiveAnchor>(|| fresh_anchor()) else {
+        return false
+    }
+    ensure_valid(mut lease.value)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    let handled: bool = server_on_command(mut sl[0u64].server, cmd)
+    marrow.state_release<LiveAnchor>(move lease)
+    handled
+}

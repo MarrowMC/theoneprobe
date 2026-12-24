@@ -1,0 +1,688 @@
+namespace theoneprobe
+
+// Pixel-snapped `marrow.Ui` renderer for `ProbeInfo` trees and TOP's iconic
+// sharp-cornered bordered overlay box (0px radius, integer GUI pixel grid).
+
+priv const TEXT_FLAGS_RICH: u8 = marrow.GLYPH_FLAG_SHADOW | marrow.GLYPH_FLAG_RICH
+priv const HEART_FULL_SPRITE: str = "minecraft:textures/gui/sprites/hud/heart/full.png"
+priv const HEART_HALF_SPRITE: str = "minecraft:textures/gui/sprites/hud/heart/half.png"
+priv const ARMOR_FULL_SPRITE: str = "minecraft:textures/gui/sprites/hud/armor_full.png"
+priv const ARMOR_HALF_SPRITE: str = "minecraft:textures/gui/sprites/hud/armor_half.png"
+
+/// Snaps a float coordinate to the nearest integer GUI pixel (0 on non-finite).
+@budget(max_heap_allocs: 0)
+pub fn snap_px(v: f32) -> f32 {
+    if std.f32.is_finite(v) { std.f32.floor(v + 0.5f32) } else { 0.0f32 }
+}
+
+/// Draws a sharp-cornered filled rectangle in `0xRRGGBBAA` (no-op if transparent or empty).
+pub fn fill_rgba(x: f32, y: f32, w: f32, h: f32, rgba: u32) needs { marrow.Ui } {
+    if (rgba & 0xFFu32) == 0u32 {
+        return
+    }
+    let sx: f32 = snap_px(x)
+    let sy: f32 = snap_px(y)
+    let sw: f32 = snap_px(w)
+    let sh: f32 = snap_px(h)
+    if sw <= 0.0f32 || sh <= 0.0f32 {
+        return
+    }
+    marrow.Ui.surface(
+        marrow.rect(sx, sy, sw, sh),
+        marrow.SurfaceStyle {
+            mode: marrow.SURF_SOLID_RECT,
+            rgba0: rgba,
+            rgba1: 0u32,
+            radius_px: 0u8,
+            border_half_px: 0u8,
+            uv: (0u16, 0u16, 0u16, 0u16),
+            aux: (0u8, 0u8, 0u8, 0u8),
+            flags: 0u8,
+        },
+    )
+}
+
+/// Draws a sharp-cornered filled rectangle in upstream `0xAARRGGBB`.
+pub fn fill_argb(x: f32, y: f32, w: f32, h: f32, argb: u32) needs { marrow.Ui } {
+    fill_rgba(x, y, w, h, argb_to_rgba(argb))
+}
+
+/// Draws a sharp thick-bordered box matching upstream `RenderHelper.drawThickBeveledBox`
+/// using `(x, y, w, h)` and `0xAARRGGBB` colors (`draw_fill == false` skips interior).
+pub fn draw_thick_box(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    thickness: f32,
+    top_left_argb: u32,
+    bottom_right_argb: u32,
+    fill_color_argb: u32,
+    draw_fill: bool,
+) needs { marrow.Ui } {
+    let sx: f32 = snap_px(x)
+    let sy: f32 = snap_px(y)
+    let sw: f32 = snap_px(w)
+    let sh: f32 = snap_px(h)
+    let t: f32 = if thickness > 0.0f32 {
+        let st: f32 = snap_px(thickness)
+        if st < 1.0f32 { 1.0f32 } else { st }
+    } else {
+        0.0f32
+    }
+    if sw <= 0.0f32 || sh <= 0.0f32 {
+        return
+    }
+    if draw_fill && sw > t * 2.0f32 && sh > t * 2.0f32 {
+        fill_argb(sx + t, sy + t, sw - t * 2.0f32, sh - t * 2.0f32, fill_color_argb)
+    } else if draw_fill && t == 0.0f32 {
+        fill_argb(sx, sy, sw, sh, fill_color_argb)
+    }
+    if t > 0.0f32 {
+        // Top, left, right, bottom sharp edges with zero corner overlap.
+        fill_argb(sx, sy, sw, t, top_left_argb)
+        if sh > t {
+            fill_argb(sx, sy + sh - t, sw, t, bottom_right_argb)
+        }
+        if sh > t * 2.0f32 {
+            fill_argb(sx, sy + t, t, sh - t * 2.0f32, top_left_argb)
+            if sw > t {
+                fill_argb(sx + sw - t, sy + t, t, sh - t * 2.0f32, bottom_right_argb)
+            }
+        }
+    }
+}
+
+/// Computes the outer tooltip rectangle `(x, y, w, h)` and inner content margin
+/// inside container bounds `(area_x, area_y, area_w, area_h)` for `style` and `inv_scale`
+/// (`1.0 / tooltipScale`). Clamps cleanly so the box never clips off-screen.
+@budget(max_heap_allocs: 0)
+pub fn compute_overlay_rect(
+    content_w: f32,
+    content_h: f32,
+    style: OverlayStyle,
+    area_x: f32,
+    area_y: f32,
+    area_w: f32,
+    area_h: f32,
+    inv_scale: f32,
+) -> (marrow.Rect, f32) {
+    let sc: f32 = if std.f32.is_finite(inv_scale) && inv_scale > 0.1f32 { inv_scale } else { 1.0f32 }
+    let thick: f32 = if style.border_thickness > 0i32 {
+        let t: f32 = snap_px(style.border_thickness.to_f32() * sc)
+        if t < 1.0f32 { 1.0f32 } else { t }
+    } else {
+        0.0f32
+    }
+    let offset: f32 = if style.border_thickness > 0i32 && style.border_offset > 0i32 {
+        let o: f32 = snap_px(style.border_offset.to_f32() * sc)
+        if o < 1.0f32 { 1.0f32 } else { o }
+    } else {
+        0.0f32
+    }
+    let margin: f32 = if thick > 0.0f32 {
+        offset + thick + snap_px(3.0f32 * sc)
+    } else {
+        0.0f32
+    }
+    let w: f32 = snap_px(content_w + margin * 2.0f32)
+    let h: f32 = snap_px(content_h + margin * 2.0f32)
+    let rx: f32 = if style.left_x != -1i32 {
+        style.left_x.to_f32() * sc
+    } else if style.right_x != -1i32 {
+        area_w - w - style.right_x.to_f32() * sc
+    } else {
+        (area_w - w) * 0.5f32
+    }
+    let ry: f32 = if style.top_y != -1i32 {
+        style.top_y.to_f32() * sc
+    } else if style.bottom_y != -1i32 {
+        area_h - h - style.bottom_y.to_f32() * sc
+    } else {
+        (area_h - h) * 0.5f32
+    }
+    let max_x: f32 = if area_w > w { area_w - w } else { 0.0f32 }
+    let max_y: f32 = if area_h > h { area_h - h } else { 0.0f32 }
+    let cx: f32 = if rx < 0.0f32 { 0.0f32 } else if rx > max_x { max_x } else { rx }
+    let cy: f32 = if ry < 0.0f32 { 0.0f32 } else if ry > max_y { max_y } else { ry }
+    (marrow.rect(snap_px(area_x + cx), snap_px(area_y + cy), w, h), margin)
+}
+
+priv fn measure_rich(s: str, sc: f32) -> f32 needs { marrow.Ui } {
+    if s.is_empty() {
+        return 0.0f32
+    }
+    let w: f32 = marrow.Ui.measure_text(s, 0u8, sc, TEXT_FLAGS_RICH)
+    if std.f32.is_finite(w) && w > 0.0f32 { std.f32.ceil(w) } else { 0.0f32 }
+}
+
+priv fn text_line_h(sc: f32) -> f32 needs { marrow.Ui } {
+    let h: f32 = marrow.Ui.line_height(0u8, sc)
+    if std.f32.is_finite(h) && h > 0.0f32 { std.f32.ceil(h) } else { snap_px(9.0f32 * sc) }
+}
+
+priv fn node_progress_label(n: ProbeNode) -> str {
+    let num: str = format_number(n.current, n.num_fmt, n.suffix)
+    if n.prefix.is_empty() {
+        num
+    } else {
+        "${n.prefix}${num}"
+    }
+}
+
+priv fn measure_all_nodes(
+    info: ProbeInfo,
+    cfg: TopConfig,
+    sc: f32,
+    mut ws: Vec<f32>,
+    mut hs: Vec<f32>,
+    mut expanded: Vec<str>,
+) needs { marrow.Ui } {
+    let cnt: u64 = info.nodes.len()
+    let lh: f32 = text_line_h(sc)
+    let i: u64 = 0u64
+    while i < cnt {
+        ws.push(0.0f32)
+        hs.push(0.0f32)
+        expanded.push("")
+        i += 1u64
+    }
+    // Reverse topological pass: children always have index > parent (enforced by probe_push_child).
+    let ri: u64 = cnt
+    while ri > 0u64 {
+        ri -= 1u64
+        let k: ElementKind = info.nodes[ri].kind
+        match k {
+            .Text => {
+                let s: str = expand_text_styles(info.nodes[ri].text, cfg.text_styles.view_of())
+                ws[ri] = measure_rich(s, sc)
+                hs[ri] = lh
+                expanded[ri] = move s
+            },
+            .ItemLabel => {
+                let raw: str = styled_text(.Name, info.nodes[ri].text)
+                let s: str = expand_text_styles(raw, cfg.text_styles.view_of())
+                ws[ri] = measure_rich(s, sc)
+                hs[ri] = lh
+                expanded[ri] = move s
+            },
+            .Item => {
+                ws[ri] = snap_px(info.nodes[ri].width.to_f32() * sc)
+                hs[ri] = snap_px(info.nodes[ri].height.to_f32() * sc)
+            },
+            .Icon => {
+                ws[ri] = snap_px(info.nodes[ri].width.to_f32() * sc)
+                hs[ri] = snap_px(info.nodes[ri].height.to_f32() * sc)
+            },
+            .Fluid => {
+                ws[ri] = snap_px(info.nodes[ri].width.to_f32() * sc)
+                hs[ri] = snap_px(info.nodes[ri].height.to_f32() * sc)
+            },
+            .Entity => {
+                // Keep 0 width until GAP-TOP-02 adds `Ui.entity` so we never show an empty hole
+                // or a fake icon; `renderBlacklist` is also honored here.
+                ws[ri] = 0.0f32
+                hs[ri] = 0.0f32
+            },
+            .Padding => {
+                ws[ri] = snap_px(info.nodes[ri].width.to_f32() * sc)
+                hs[ri] = snap_px(info.nodes[ri].height.to_f32() * sc)
+            },
+            .Progress => {
+                let fl: u8 = info.nodes[ri].flags
+                let cur: i64 = if info.nodes[ri].current < 0i64 { 0i64 } else if info.nodes[ri].current > 1_000_000_000i64 { 1_000_000_000i64 } else { info.nodes[ri].current }
+                let base_w: f32 = info.nodes[ri].width.to_f32()
+                let w_unscaled: f32 = if (fl & NODE_FLAG_LIFE_BAR) != 0u8 {
+                    if cur * 4i64 >= info.nodes[ri].width.to_i64() { 100.0f32 } else {
+                        let cw: f32 = (cur * 4i64 + 2i64).to_f32()
+                        if cw < 48.0f32 { 48.0f32 } else { cw }
+                    }
+                } else {
+                    base_w
+                }
+                let w_px: f32 = snap_px(w_unscaled * sc)
+                if (fl & NODE_FLAG_SHOW_TEXT) != 0u8 {
+                    let lbl: str = node_progress_label(info.nodes[ri])
+                    let tw: f32 = measure_rich(lbl, sc) + snap_px(6.0f32 * sc)
+                    if tw > w_px { w_px = tw }
+                    expanded[ri] = move lbl
+                }
+                ws[ri] = w_px
+                let h_px: f32 = snap_px(info.nodes[ri].height.to_f32() * sc)
+                let needs_lh: bool = (fl & (NODE_FLAG_SHOW_TEXT | NODE_FLAG_LIFE_BAR | NODE_FLAG_ARMOR_BAR)) != 0u8
+                hs[ri] = if needs_lh && h_px < lh + 2.0f32 { lh + 2.0f32 } else { h_px }
+            },
+            .Tank => {
+                let w_px: f32 = snap_px(info.nodes[ri].width.to_f32() * sc)
+                if (info.nodes[ri].flags & NODE_FLAG_SHOW_TEXT) != 0u8 {
+                    let lbl: str = node_progress_label(info.nodes[ri])
+                    let tw: f32 = measure_rich(lbl, sc) + snap_px(6.0f32 * sc)
+                    if tw > w_px { w_px = tw }
+                    expanded[ri] = move lbl
+                }
+                ws[ri] = w_px
+                let h_px: f32 = snap_px(info.nodes[ri].height.to_f32() * sc)
+                hs[ri] = if h_px < lh + 2.0f32 { lh + 2.0f32 } else { h_px }
+            },
+            .Horizontal => {
+                let ls: LayoutStyle = info.nodes[ri].layout
+                let sp: f32 = snap_px((if ls.spacing < 0i32 { HORIZONTAL_DEFAULT_SPACING } else { ls.spacing }).to_f32() * sc)
+                let bsp: f32 = if ls.has_border { snap_px(6.0f32 * sc) } else { 0.0f32 }
+                let xpad: f32 = snap_px((ls.pad_left + ls.pad_right).to_f32() * sc)
+                let ypad: f32 = snap_px((ls.pad_top + ls.pad_bottom).to_f32() * sc)
+                let sum_w: f32 = 0.0f32
+                let max_h: f32 = 0.0f32
+                let vis_n: u32 = 0u32
+                let ch: u32 = info.nodes[ri].first_child
+                while ch != NODE_NONE && ch.to_u64() < cnt {
+                    let cw: f32 = ws[ch.to_u64()]
+                    let chh: f32 = hs[ch.to_u64()]
+                    if cw > 0.0f32 || chh > 0.0f32 {
+                        sum_w += cw
+                        if chh > max_h { max_h = chh }
+                        vis_n += 1u32
+                    }
+                    ch = info.nodes[ch.to_u64()].next_sibling
+                }
+                let gaps: f32 = if vis_n > 1u32 { sp * (vis_n - 1u32).to_f32() } else { 0.0f32 }
+                ws[ri] = sum_w + gaps + bsp + xpad
+                hs[ri] = max_h + bsp + ypad
+            },
+            .Vertical => {
+                let ls: LayoutStyle = info.nodes[ri].layout
+                let sp: f32 = snap_px((if ls.spacing < 0i32 { VERTICAL_DEFAULT_SPACING } else { ls.spacing }).to_f32() * sc)
+                let bsp: f32 = if ls.has_border { snap_px(6.0f32 * sc) } else { 0.0f32 }
+                let xpad: f32 = snap_px((ls.pad_left + ls.pad_right).to_f32() * sc)
+                let ypad: f32 = snap_px((ls.pad_top + ls.pad_bottom).to_f32() * sc)
+                let max_w: f32 = 0.0f32
+                let sum_h: f32 = 0.0f32
+                let vis_n: u32 = 0u32
+                let ch: u32 = info.nodes[ri].first_child
+                while ch != NODE_NONE && ch.to_u64() < cnt {
+                    let cw: f32 = ws[ch.to_u64()]
+                    let chh: f32 = hs[ch.to_u64()]
+                    if cw > 0.0f32 || chh > 0.0f32 {
+                        if cw > max_w { max_w = cw }
+                        sum_h += chh
+                        vis_n += 1u32
+                    }
+                    ch = info.nodes[ch.to_u64()].next_sibling
+                }
+                let gaps: f32 = if vis_n > 1u32 { sp * (vis_n - 1u32).to_f32() } else { 0.0f32 }
+                ws[ri] = max_w + bsp + xpad
+                hs[ri] = sum_h + gaps + bsp + ypad
+            },
+        }
+    }
+}
+
+priv fn draw_striped_bar(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    current: i64,
+    max_val: i64,
+    border_argb: u32,
+    bg_argb: u32,
+    fill_argb_c: u32,
+    alt_argb_c: u32,
+) needs { marrow.Ui } {
+    let bt: f32 = if (border_argb >> 24u32) != 0u32 { 1.0f32 } else { 0.0f32 }
+    draw_thick_box(x, y, w, h, bt, border_argb, border_argb, bg_argb, true)
+    let inner_w: f32 = w - 2.0f32
+    let inner_h: f32 = h - 2.0f32
+    if current <= 0i64 || max_val <= 0i64 || inner_w <= 0.0f32 || inner_h <= 0.0f32 {
+        return
+    }
+    let ratio: f64 = if current >= max_val { 1.0f64 } else { current.to_f64() / max_val.to_f64() }
+    let dx: i32 = std.f64.floor(ratio * inner_w.to_f64()).to_i32()
+    let max_dx: i32 = inner_w.to_i32()
+    let clamped_dx: i32 = if dx < 0i32 { 0i32 } else if dx > max_dx { max_dx } else { dx }
+    if clamped_dx <= 0i32 {
+        return
+    }
+    if fill_argb_c == alt_argb_c {
+        fill_argb(x + 1.0f32, y + 1.0f32, clamped_dx.to_f32(), inner_h, fill_argb_c)
+    } else {
+        let col: i32 = 0i32
+        while col < clamped_dx {
+            let c: u32 = if (col & 1i32) == 0i32 { fill_argb_c } else { alt_argb_c }
+            fill_argb(x + 1.0f32 + col.to_f32(), y + 1.0f32, 1.0f32, inner_h, c)
+            col += 1i32
+        }
+    }
+}
+
+priv fn draw_icon_stat_bar(
+    id_prefix: str,
+    idx: u64,
+    current: i64,
+    max_val: i64,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    sc: f32,
+    is_armor: bool,
+) needs { marrow.Ui } {
+    let cur: i64 = if current < 0i64 { 0i64 } else if current > 1_000_000_000i64 { 1_000_000_000i64 } else { current }
+    let full_key: u64 = std.hash.xxh64(if is_armor { ARMOR_FULL_SPRITE } else { HEART_FULL_SPRITE }, 0u64)
+    let half_key: u64 = std.hash.xxh64(if is_armor { ARMOR_HALF_SPRITE } else { HEART_HALF_SPRITE }, 0u64)
+    let sz: f32 = snap_px(9.0f32 * sc)
+    let step: f32 = snap_px(8.0f32 * sc)
+    let src: marrow.Rect = marrow.rect(0.0f32, 0.0f32, 9.0f32, 9.0f32)
+    let shortened: bool = (cur * 4i64).to_f32() * sc >= w
+    if shortened {
+        let ok: bool = marrow.Ui.sprite(full_key, src, marrow.rect(x, y, sz, sz), 0xFFFF_FFFFu32)
+        if ok {
+            let txt: str = "${cur / 2i64}"
+            marrow.Ui.glyph_run("${id_prefix}.n${idx}.t", txt, x + snap_px(12.0f32 * sc), y, 0u8, sc, 0xFFFF_FFFFu32, TEXT_FLAGS_RICH)
+            return
+        }
+    } else if cur > 0i64 {
+        let first_ok: bool = if cur >= 2i64 {
+            marrow.Ui.sprite(full_key, src, marrow.rect(x, y, sz, sz), 0xFFFF_FFFFu32)
+        } else {
+            marrow.Ui.sprite(half_key, src, marrow.rect(x, y, sz, sz), 0xFFFF_FFFFu32)
+        }
+        if first_ok {
+            let full_n: i64 = cur / 2i64
+            let cx: f32 = x + step
+            let i: i64 = 1i64
+            while i < full_n && i < 20i64 {
+                let _: bool = marrow.Ui.sprite(full_key, src, marrow.rect(cx, y, sz, sz), 0xFFFF_FFFFu32)
+                cx += step
+                i += 1i64
+            }
+            if full_n >= 1i64 && (cur % 2i64) != 0i64 {
+                let _: bool = marrow.Ui.sprite(half_key, src, marrow.rect(cx, y, sz, sz), 0xFFFF_FFFFu32)
+            }
+            return
+        }
+    }
+    // Honest crisp bar fallback while GAP-TOP-10 (vanilla GUI sprite loading) is pending.
+    let fill_c: u32 = if is_armor { 0xFFB8_C4D0u32 } else { 0xFFCC_2222u32 }
+    let alt_c: u32 = if is_armor { 0xFF88_94A0u32 } else { 0xFF88_1414u32 }
+    let denom: i64 = if max_val > 0i64 { max_val } else if cur > 0i64 { cur } else { 1i64 }
+    draw_striped_bar(x, y, w, h, cur, denom, 0xFF33_3333u32, 0xAA11_1111u32, fill_c, alt_c)
+    let lbl: str = if is_armor { "Armor ${cur}" } else { "HP ${cur}" }
+    marrow.Ui.glyph_run("${id_prefix}.n${idx}.t", lbl, x + 2.0f32, y + 1.0f32, 0u8, sc, 0xFFFF_FFFFu32, TEXT_FLAGS_RICH)
+}
+
+priv fn draw_bar_text(
+    id_prefix: str,
+    idx: u64,
+    lbl: str,
+    align: ElementAlignment,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    sc: f32,
+    lh: f32,
+) needs { marrow.Ui } {
+    if lbl.is_empty() {
+        return
+    }
+    let tw: f32 = measure_rich(lbl, sc)
+    let pad: f32 = snap_px(3.0f32 * sc)
+    let tx: f32 = match align {
+        .TopLeft => x + pad,
+        .Center => x + (w - tw) * 0.5f32,
+        .BottomRight => x + w - pad - tw,
+    }
+    let ty: f32 = y + (h - lh) * 0.5f32
+    marrow.Ui.glyph_run("${id_prefix}.n${idx}.t", lbl, snap_px(tx), snap_px(ty), 0u8, sc, 0xFFFF_FFFFu32, TEXT_FLAGS_RICH)
+}
+
+/// Renders `info` inside `(area_x, area_y, area_w, area_h)` using `style` and `cfg.tooltip_scale`.
+/// When `publish_exclusion` is `true`, emits a HUD exclusion region for the outer box.
+/// Returns the rendered outer `marrow.Rect`.
+pub fn render_probe_overlay(
+    id_prefix: str,
+    info: ProbeInfo,
+    cfg: TopConfig,
+    style: OverlayStyle,
+    area_x: f32,
+    area_y: f32,
+    area_w: f32,
+    area_h: f32,
+    publish_exclusion: bool,
+) -> marrow.Rect needs { marrow.Ui } {
+    if probe_info_is_empty(info) {
+        return marrow.rect(0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    }
+    let ts: f32 = if std.f32.is_finite(cfg.tooltip_scale) && cfg.tooltip_scale >= 0.4f32 && cfg.tooltip_scale <= 5.0f32 {
+        cfg.tooltip_scale
+    } else {
+        1.0f32
+    }
+    let sc: f32 = 1.0f32 / ts
+    let cnt: u64 = info.nodes.len()
+    let ws: Vec<f32> = Vec.with_capacity<f32>(cnt)
+    let hs: Vec<f32> = Vec.with_capacity<f32>(cnt)
+    let expanded: Vec<str> = Vec.with_capacity<str>(cnt)
+    measure_all_nodes(info, cfg, sc, mut ws, mut hs, mut expanded)
+
+    let root_w: f32 = ws[0u64]
+    let root_h: f32 = hs[0u64]
+    if root_w <= 0.0f32 || root_h <= 0.0f32 {
+        return marrow.rect(0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    }
+
+    let (box_r, margin): (marrow.Rect, f32) = compute_overlay_rect(root_w, root_h, style, area_x, area_y, area_w, area_h, sc)
+
+    if style.border_thickness > 0i32 {
+        let thick: f32 = {
+            let t: f32 = snap_px(style.border_thickness.to_f32() * sc)
+            if t < 1.0f32 { 1.0f32 } else { t }
+        }
+        let offset: f32 = if style.border_offset > 0i32 {
+            let o: f32 = snap_px(style.border_offset.to_f32() * sc)
+            if o < 1.0f32 { 1.0f32 } else { o }
+        } else {
+            0.0f32
+        }
+        if offset > 0.0f32 {
+            draw_thick_box(box_r.x, box_r.y, box_r.w, box_r.h, offset, style.box_color_argb, style.box_color_argb, 0u32, false)
+        }
+        draw_thick_box(
+            box_r.x + offset,
+            box_r.y + offset,
+            box_r.w - offset * 2.0f32,
+            box_r.h - offset * 2.0f32,
+            thick,
+            style.border_color_argb,
+            style.border_color_argb,
+            style.box_color_argb,
+            true,
+        )
+    }
+
+    // Iterative forward layout + draw pass (zero recursion; parent < child always holds).
+    let xs: Vec<f32> = Vec.filled<f32>(cnt, 0.0f32)
+    let ys: Vec<f32> = Vec.filled<f32>(cnt, 0.0f32)
+    xs[0u64] = snap_px(box_r.x + margin)
+    ys[0u64] = snap_px(box_r.y + margin)
+    let lh: f32 = text_line_h(sc)
+
+    let i: u64 = 0u64
+    while i < cnt {
+        let nx: f32 = xs[i]
+        let ny: f32 = ys[i]
+        let nw: f32 = ws[i]
+        let nh: f32 = hs[i]
+        let k: ElementKind = info.nodes[i].kind
+        match k {
+            .Horizontal => {
+                let ls: LayoutStyle = info.nodes[i].layout
+                let inset: f32 = if ls.has_border {
+                    draw_thick_box(nx, ny, nw, nh, 1.0f32, ls.border_color_argb, ls.border_color_argb, 0u32, false)
+                    snap_px(3.0f32 * sc)
+                } else {
+                    0.0f32
+                }
+                let sp: f32 = snap_px((if ls.spacing < 0i32 { HORIZONTAL_DEFAULT_SPACING } else { ls.spacing }).to_f32() * sc)
+                let pl: f32 = snap_px(ls.pad_left.to_f32() * sc)
+                let pt: f32 = snap_px(ls.pad_top.to_f32() * sc)
+                let pb: f32 = snap_px(ls.pad_bottom.to_f32() * sc)
+                let inner_h: f32 = nh - inset * 2.0f32 - pt - pb
+                let cx: f32 = nx + inset + pl
+                let ch: u32 = info.nodes[i].first_child
+                while ch != NODE_NONE && ch.to_u64() < cnt {
+                    let cu: u64 = ch.to_u64()
+                    let cw: f32 = ws[cu]
+                    let chh: f32 = hs[cu]
+                    if cw > 0.0f32 || chh > 0.0f32 {
+                        let cy: f32 = match ls.alignment {
+                            .TopLeft => ny + inset + pt,
+                            .Center => ny + inset + pt + (inner_h - chh) * 0.5f32,
+                            .BottomRight => ny + inset + pt + inner_h - chh,
+                        }
+                        xs[cu] = snap_px(cx)
+                        ys[cu] = snap_px(cy)
+                        cx += cw + sp
+                    }
+                    ch = info.nodes[cu].next_sibling
+                }
+            },
+            .Vertical => {
+                let ls: LayoutStyle = info.nodes[i].layout
+                let inset: f32 = if ls.has_border {
+                    draw_thick_box(nx, ny, nw, nh, 1.0f32, ls.border_color_argb, ls.border_color_argb, 0u32, false)
+                    snap_px(3.0f32 * sc)
+                } else {
+                    0.0f32
+                }
+                let sp: f32 = snap_px((if ls.spacing < 0i32 { VERTICAL_DEFAULT_SPACING } else { ls.spacing }).to_f32() * sc)
+                let pl: f32 = snap_px(ls.pad_left.to_f32() * sc)
+                let pr: f32 = snap_px(ls.pad_right.to_f32() * sc)
+                let pt: f32 = snap_px(ls.pad_top.to_f32() * sc)
+                let inner_w: f32 = nw - inset * 2.0f32 - pl - pr
+                let cy: f32 = ny + inset + pt
+                let ch: u32 = info.nodes[i].first_child
+                while ch != NODE_NONE && ch.to_u64() < cnt {
+                    let cu: u64 = ch.to_u64()
+                    let cw: f32 = ws[cu]
+                    let chh: f32 = hs[cu]
+                    if cw > 0.0f32 || chh > 0.0f32 {
+                        let cx: f32 = match ls.alignment {
+                            .TopLeft => nx + inset + pl,
+                            .Center => nx + inset + pl + (inner_w - cw) * 0.5f32,
+                            .BottomRight => nx + inset + pl + inner_w - cw,
+                        }
+                        xs[cu] = snap_px(cx)
+                        ys[cu] = snap_px(cy)
+                        cy += chh + sp
+                    }
+                    ch = info.nodes[cu].next_sibling
+                }
+            },
+            .Text => {
+                if !expanded[i].is_empty() {
+                    marrow.Ui.glyph_run("${id_prefix}.n${i}", expanded[i], nx, ny, 0u8, sc, 0xFFFF_FFFFu32, TEXT_FLAGS_RICH)
+                }
+            },
+            .ItemLabel => {
+                if !expanded[i].is_empty() {
+                    marrow.Ui.glyph_run("${id_prefix}.n${i}", expanded[i], nx, ny, 0u8, sc, 0xFFFF_FFFFu32, TEXT_FLAGS_RICH)
+                }
+            },
+            .Item => {
+                if info.nodes[i].key_hash != 0u64 && nw > 0.0f32 && nh > 0.0f32 {
+                    let amt: i64 = info.nodes[i].current
+                    let cnt32: u32 = if amt <= 0i64 { 0u32 } else if amt > 0xFFFF_FFFFi64 { 0xFFFF_FFFFu32 } else { amt.to_u32() }
+                    let iv: marrow.ItemView = marrow.ItemView {
+                        id: info.nodes[i].text.clone(),
+                        nbt_hash: 0u64,
+                        count: cnt32,
+                        max_damage: 0u32,
+                        damage: 0u32,
+                        cooldown01: 0.0f32,
+                        glint: false,
+                        is_fluid: false,
+                        key: info.nodes[i].key_hash,
+                        count_i64: amt,
+                    }
+                    marrow.Ui.item("${id_prefix}.n${i}", iv, marrow.rect(nx, ny, nw, nh))
+                }
+            },
+            .Icon => {
+                if info.nodes[i].key_hash != 0u64 && nw > 0.0f32 && nh > 0.0f32 {
+                    let src: marrow.Rect = marrow.rect(
+                        info.nodes[i].src_u.to_f32(),
+                        info.nodes[i].src_v.to_f32(),
+                        info.nodes[i].src_w.to_f32(),
+                        info.nodes[i].src_h.to_f32(),
+                    )
+                    let dw: f32 = snap_px(info.nodes[i].src_w.to_f32() * sc)
+                    let dh: f32 = snap_px(info.nodes[i].src_h.to_f32() * sc)
+                    let dst: marrow.Rect = marrow.rect(nx, ny + snap_px((nh - dh) * 0.5f32), dw, dh)
+                    let _: bool = marrow.Ui.sprite(info.nodes[i].key_hash, src, dst, argb_to_rgba(info.nodes[i].color0_argb))
+                }
+            },
+            .Fluid => {
+                if nw > 0.0f32 && nh > 0.0f32 {
+                    let c: u32 = info.nodes[i].color0_argb
+                    let still_path: str = "minecraft:textures/block/${id_path(info.nodes[i].text)}_still.png"
+                    let ok: bool = marrow.Ui.sprite(
+                        std.hash.xxh64(still_path, 0u64),
+                        marrow.rect(0.0f32, 0.0f32, 16.0f32, 16.0f32),
+                        marrow.rect(nx, ny, nw, nh),
+                        argb_to_rgba(c),
+                    )
+                    if !ok {
+                        // Crisp flat color swatch until GAP-TOP-10 serves fluid still sprites.
+                        draw_thick_box(nx, ny, nw, nh, 1.0f32, darken_argb(c), darken_argb(c), c, true)
+                    }
+                }
+            },
+            .Progress => {
+                let fl: u8 = info.nodes[i].flags
+                if (fl & NODE_FLAG_LIFE_BAR) != 0u8 {
+                    draw_icon_stat_bar(id_prefix, i, info.nodes[i].current, info.nodes[i].max_val, nx, ny, nw, nh, sc, false)
+                } else if (fl & NODE_FLAG_ARMOR_BAR) != 0u8 {
+                    draw_icon_stat_bar(id_prefix, i, info.nodes[i].current, info.nodes[i].max_val, nx, ny, nw, nh, sc, true)
+                } else {
+                    draw_striped_bar(
+                        nx, ny, nw, nh,
+                        info.nodes[i].current,
+                        info.nodes[i].max_val,
+                        info.nodes[i].color0_argb,
+                        info.nodes[i].color1_argb,
+                        info.nodes[i].color2_argb,
+                        info.nodes[i].color3_argb,
+                    )
+                    if (fl & NODE_FLAG_SHOW_TEXT) != 0u8 {
+                        draw_bar_text(id_prefix, i, expanded[i], info.nodes[i].align, nx, ny, nw, nh, sc, lh)
+                    }
+                }
+            },
+            .Tank => {
+                draw_striped_bar(
+                    nx, ny, nw, nh,
+                    info.nodes[i].current,
+                    info.nodes[i].max_val,
+                    info.nodes[i].color0_argb,
+                    info.nodes[i].color1_argb,
+                    info.nodes[i].color2_argb,
+                    info.nodes[i].color3_argb,
+                )
+                if (info.nodes[i].flags & NODE_FLAG_SHOW_TEXT) != 0u8 {
+                    draw_bar_text(id_prefix, i, expanded[i], info.nodes[i].align, nx, ny, nw, nh, sc, lh)
+                }
+            },
+            .Entity => {
+                // Pending GAP-TOP-02 (`Ui.entity`).
+            },
+            .Padding => {},
+        }
+        i += 1u64
+    }
+
+    if publish_exclusion {
+        marrow.Ui.r#region("${id_prefix}.box", box_r, true)
+    }
+    box_r
+}

@@ -1,0 +1,345 @@
+namespace theoneprobe
+
+// Interactive `GuiConfig` and `GuiNote` screens built with Marrow's native
+// `kit_vanilla` pixel-art 9-slice bevels (DESIGN_BIBLE.md, 0px radius).
+
+/// Action returned by rendering `GuiConfig` or `GuiNote`.
+@derive(Copy, Eq)
+pub enum GuiAction {
+    /// Keep the current screen open.
+    Stay,
+    /// Close the current screen.
+    Close,
+    /// Switch from `GuiNote` to `GuiConfig`.
+    OpenConfig,
+}
+
+priv const COL_BACKDROP: u32 = 0x0000_0088u32
+priv const COL_GOLD: u32 = 0xFFAA_00FFu32
+priv const COL_WHITE: u32 = 0xFFFF_FFFFu32
+priv const COL_GRAY: u32 = 0xC8CC_D4FFu32
+priv const COL_GREEN: u32 = 0x55FF_55FFu32
+priv const COL_WARN: u32 = 0xFFFF_55FFu32
+priv const COL_ACTIVE_BD: u32 = 0xFFAA_00FFu32
+priv const COL_GRID_LINE: u32 = 0xFFFF_FF30u32
+priv const COL_ZONE_HOVER: u32 = 0xFFAA_0028u32
+priv const COL_ZONE_ACTIVE: u32 = 0x55AA_FF30u32
+
+priv fn build_sample_probe_info() -> ProbeInfo {
+    let info: ProbeInfo = ProbeInfo.new()
+    let h: u32 = probe_add_horizontal(mut info, 0u32, layout_style_default())
+    let _: u32 = probe_add_item(mut info, h, "minecraft:oak_log", 0u64, 1i64, 0u32, 20i32, 20i32)
+    let v: u32 = probe_add_vertical(mut info, h, layout_style_default())
+    let _: u32 = probe_add_text(mut info, v, styled_text(.Name, "Oak Log"))
+    let _: u32 = probe_add_text(mut info, v, styled_text(.ModName, "Minecraft"))
+    let _: u32 = probe_add_text(mut info, 0u32, label_info("Fuel: ", "5 volts"))
+    let _: u32 = probe_add_text(mut info, 0u32, label_styled("Error: ", .Error, "Oups!"))
+    info
+}
+
+priv fn draw_backdrop_around(vw: f32, vh: f32, hole: marrow.Rect) needs { marrow.Ui } {
+    // Dim everything outside `hole` so the left preview pane shows the live 3D world clearly.
+    if hole.y > 0.0f32 {
+        fill_rgba(0.0f32, 0.0f32, vw, hole.y, COL_BACKDROP)
+    }
+    let hb: f32 = hole.y + hole.h
+    if hb < vh {
+        fill_rgba(0.0f32, hb, vw, vh - hb, COL_BACKDROP)
+    }
+    if hole.x > 0.0f32 {
+        fill_rgba(0.0f32, hole.y, hole.x, hole.h, COL_BACKDROP)
+    }
+    let hr: f32 = hole.x + hole.w
+    if hr < vw {
+        fill_rgba(hr, hole.y, vw - hr, hole.h, COL_BACKDROP)
+    }
+}
+
+priv fn draw_outline_rgba(r: marrow.Rect, rgba: u32) needs { marrow.Ui } {
+    fill_rgba(r.x, r.y, r.w, 1.0f32, rgba)
+    fill_rgba(r.x, r.y + r.h - 1.0f32, r.w, 1.0f32, rgba)
+    fill_rgba(r.x, r.y + 1.0f32, 1.0f32, r.h - 2.0f32, rgba)
+    fill_rgba(r.x + r.w - 1.0f32, r.y + 1.0f32, 1.0f32, r.h - 2.0f32, rgba)
+}
+
+priv fn anchor_matches(o: OverlayStyle, lx: i32, ty: i32, rx: i32, by: i32) -> bool {
+    o.left_x == lx && o.top_y == ty && o.right_x == rx && o.bottom_y == by
+}
+
+priv fn anchor_zone(
+    mut cfg: TopConfig,
+    id: str,
+    label: str,
+    r: marrow.Rect,
+    lx: i32,
+    ty: i32,
+    rx: i32,
+    by: i32,
+) needs { marrow.Ui, marrow.Save } {
+    let active: bool = anchor_matches(cfg.overlay, lx, ty, rx, by)
+    let inter: marrow.Interaction = marrow.Ui.sense_ex(id, marrow.UiRole.Button, label, if active { 1.0f32 } else { 0.0f32 }, active, true, r)
+    if inter.hovered {
+        fill_rgba(r.x, r.y, r.w, r.h, COL_ZONE_HOVER)
+        draw_outline_rgba(r, COL_ACTIVE_BD)
+    } else if active {
+        fill_rgba(r.x, r.y, r.w, r.h, COL_ZONE_ACTIVE)
+    }
+    if inter.clicked {
+        config_set_pos(mut cfg, lx, ty, rx, by)
+    }
+}
+
+priv fn approx_eq_f32(a: f32, b: f32) -> bool {
+    let d: f32 = if a > b { a - b } else { b - a }
+    d < 0.02f32
+}
+
+/// Renders the interactive `GuiConfig` screen (230x230 live placement preview +
+/// 230x230 presets/scale/options panel).
+pub fn render_gui_config(mut cfg: TopConfig) -> GuiAction needs { marrow.Ui, marrow.Save } {
+    let (raw_vw, raw_vh): (f32, f32) = marrow.Ui.viewport()
+    let vw: f32 = if std.f32.is_finite(raw_vw) && raw_vw > 0.0f32 { raw_vw } else { 640.0f32 }
+    let vh: f32 = if std.f32.is_finite(raw_vh) && raw_vh > 0.0f32 { raw_vh } else { 360.0f32 }
+
+    let pane_w: f32 = if vw >= 472.0f32 { 230.0f32 } else { snap_px((vw - 12.0f32) * 0.5f32) }
+    let pane_h: f32 = if vh >= 242.0f32 { 230.0f32 } else { snap_px(vh - 12.0f32) }
+    let total_w: f32 = pane_w * 2.0f32
+    let left: f32 = snap_px((vw - total_w) * 0.5f32)
+    let top: f32 = snap_px((vh - pane_h) * 0.5f32)
+
+    let prev_r: marrow.Rect = marrow.rect(left, top, pane_w, pane_h)
+    let inner_prev: marrow.Rect = marrow.rect(left + 4.0f32, top + 4.0f32, pane_w - 8.0f32, pane_h - 8.0f32)
+    let right_r: marrow.Rect = marrow.rect(left + pane_w, top, pane_w, pane_h)
+
+    marrow.Ui.capture_mouse()
+    draw_backdrop_around(vw, vh, inner_prev)
+
+    // Left preview pane: crisp beveled dark-slate frame around the live 3D world.
+    draw_thick_box(prev_r.x, prev_r.y, prev_r.w, prev_r.h, 1.0f32, 0xFF0A_0B0Eu32, 0xFF0A_0B0Eu32, 0u32, false)
+    draw_thick_box(prev_r.x + 1.0f32, prev_r.y + 1.0f32, prev_r.w - 2.0f32, prev_r.h - 2.0f32, 2.0f32, 0xFF56_5B66u32, 0xFF1C_1E24u32, 0u32, false)
+    draw_thick_box(prev_r.x + 3.0f32, prev_r.y + 3.0f32, prev_r.w - 6.0f32, prev_r.h - 6.0f32, 1.0f32, 0xFF14_161Au32, 0xFF6B_717Eu32, 0u32, false)
+    // Subtle translucent tint + 3x3 guide lines matching upstream's 90px margin grid.
+    fill_rgba(inner_prev.x, inner_prev.y, inner_prev.w, inner_prev.h, 0x1018_2030u32)
+    let m_x: f32 = snap_px(inner_prev.w * (90.0f32 / 230.0f32))
+    let m_y: f32 = snap_px(inner_prev.h * (90.0f32 / 230.0f32))
+    let mid_w: f32 = inner_prev.w - m_x * 2.0f32
+    let mid_h: f32 = inner_prev.h - m_y * 2.0f32
+    fill_rgba(inner_prev.x + m_x, inner_prev.y, 1.0f32, inner_prev.h, COL_GRID_LINE)
+    fill_rgba(inner_prev.x + m_x + mid_w, inner_prev.y, 1.0f32, inner_prev.h, COL_GRID_LINE)
+    fill_rgba(inner_prev.x, inner_prev.y + m_y, inner_prev.w, 1.0f32, COL_GRID_LINE)
+    fill_rgba(inner_prev.x, inner_prev.y + m_y + mid_h, inner_prev.w, 1.0f32, COL_GRID_LINE)
+
+    let ix: f32 = inner_prev.x
+    let iy: f32 = inner_prev.y
+    anchor_zone(mut cfg, "top.cfg.pos.tl", "Top Left", marrow.rect(ix, iy, m_x, m_y), 5i32, 5i32, -1i32, -1i32)
+    anchor_zone(mut cfg, "top.cfg.pos.tc", "Top Center", marrow.rect(ix + m_x, iy, mid_w, m_y), -1i32, 5i32, -1i32, -1i32)
+    anchor_zone(mut cfg, "top.cfg.pos.tr", "Top Right", marrow.rect(ix + m_x + mid_w, iy, m_x, m_y), -1i32, 5i32, 5i32, -1i32)
+    anchor_zone(mut cfg, "top.cfg.pos.ml", "Middle Left", marrow.rect(ix, iy + m_y, m_x, mid_h), 5i32, -1i32, -1i32, -1i32)
+    anchor_zone(mut cfg, "top.cfg.pos.mc", "Center", marrow.rect(ix + m_x, iy + m_y, mid_w, mid_h), -1i32, -1i32, -1i32, -1i32)
+    anchor_zone(mut cfg, "top.cfg.pos.mr", "Middle Right", marrow.rect(ix + m_x + mid_w, iy + m_y, m_x, mid_h), -1i32, -1i32, 5i32, -1i32)
+    anchor_zone(mut cfg, "top.cfg.pos.bl", "Bottom Left", marrow.rect(ix, iy + m_y + mid_h, m_x, m_y), 5i32, -1i32, -1i32, 5i32)
+    anchor_zone(mut cfg, "top.cfg.pos.bc", "Bottom Center", marrow.rect(ix + m_x, iy + m_y + mid_h, mid_w, m_y), -1i32, -1i32, -1i32, 20i32)
+    anchor_zone(mut cfg, "top.cfg.pos.br", "Bottom Right", marrow.rect(ix + m_x + mid_w, iy + m_y + mid_h, m_x, m_y), -1i32, -1i32, 5i32, 5i32)
+
+    // Render live sample Oak Log tooltip clipped inside the preview pane.
+    let sample: ProbeInfo = build_sample_probe_info()
+    marrow.Ui.push_clip(inner_prev)
+    let _: marrow.Rect = render_probe_overlay(
+        "top.cfg.preview",
+        sample,
+        cfg,
+        cfg.overlay,
+        inner_prev.x,
+        inner_prev.y,
+        inner_prev.w,
+        inner_prev.h,
+        false,
+    )
+    marrow.Ui.pop_clip()
+
+    // Right controls panel using `kit_vanilla` dark-slate 9-slice bevel.
+    let th: kit_vanilla.VanillaTheme = kit_vanilla.VanillaTheme.dark()
+    kit_vanilla.container_panel_sdk(th, "top.cfg.panel", "TOP Config", right_r)
+
+    let rx: f32 = right_r.x + 10.0f32
+    let rw: f32 = right_r.w - 20.0f32
+    let y: f32 = right_r.y + 20.0f32
+
+    marrow.Ui.glyph_run("top.cfg.lbl.place", "Placement:", rx, y, 0u8, 1.0f32, COL_GOLD, marrow.GLYPH_FLAG_SHADOW)
+    y += 10.0f32
+    marrow.Ui.glyph_run("top.cfg.lbl.place1", "Click a zone in the preview", rx + 4.0f32, y, 0u8, 1.0f32, COL_GRAY, marrow.GLYPH_FLAG_SHADOW)
+    y += 9.0f32
+    marrow.Ui.glyph_run("top.cfg.lbl.place2", "to move the tooltip there.", rx + 4.0f32, y, 0u8, 1.0f32, COL_GRAY, marrow.GLYPH_FLAG_SHADOW)
+    y += 14.0f32
+
+    marrow.Ui.glyph_run("top.cfg.lbl.presets", "Presets:", rx, y, 0u8, 1.0f32, COL_GOLD, marrow.GLYPH_FLAG_SHADOW)
+    y += 11.0f32
+    let presets: [PresetId; 4] = [.Default, .Waila, .Transparent, .BlackAndWhite]
+    let pids: [str; 4] = ["top.cfg.preset.default", "top.cfg.preset.waila", "top.cfg.preset.transparent", "top.cfg.preset.bw"]
+    let pi: u64 = 0u64
+    while pi < 4u64 {
+        let pr: marrow.Rect = marrow.rect(rx, y, rw, 15.0f32)
+        let active: bool = config_matches_preset(cfg, presets[pi])
+        if kit_vanilla.mc_button_sdk(th, pids[pi], preset_name(presets[pi]), true, pr) {
+            config_apply_preset(mut cfg, presets[pi])
+        }
+        if active {
+            draw_outline_rgba(pr, COL_ACTIVE_BD)
+        }
+        y += 17.0f32
+        pi += 1u64
+    }
+
+    y += 3.0f32
+    marrow.Ui.glyph_run("top.cfg.lbl.scale", "Scale:", rx, y, 0u8, 1.0f32, COL_GOLD, marrow.GLYPH_FLAG_SHADOW)
+    y += 11.0f32
+    let slabels: [str; 5] = ["--", "-", "0", "+", "++"]
+    let svals: [f32; 5] = [1.2f32, 1.1f32, 1.0f32, 0.9f32, 0.8f32]
+    let sids: [str; 5] = ["top.cfg.scale.0", "top.cfg.scale.1", "top.cfg.scale.2", "top.cfg.scale.3", "top.cfg.scale.4"]
+    let gap: f32 = 4.0f32
+    let bw: f32 = snap_px((rw - gap * 4.0f32) / 5.0f32)
+    let si: u64 = 0u64
+    while si < 5u64 {
+        let sr: marrow.Rect = marrow.rect(rx + si.to_f32() * (bw + gap), y, bw, 16.0f32)
+        let active: bool = approx_eq_f32(cfg.tooltip_scale, svals[si])
+        if kit_vanilla.mc_button_sdk(th, sids[si], slabels[si], true, sr) {
+            config_set_scale(mut cfg, svals[si])
+        }
+        if active {
+            draw_outline_rgba(sr, COL_ACTIVE_BD)
+        }
+        si += 1u64
+    }
+
+    y += 20.0f32
+    let half_w: f32 = snap_px((rw - 4.0f32) * 0.5f32)
+    let vis_lbl: str = if cfg.is_visible { "Visible: ON" } else { "Visible: OFF" }
+    if kit_vanilla.mc_button_sdk(th, "top.cfg.opt.visible", vis_lbl, true, marrow.rect(rx, y, half_w, 16.0f32)) {
+        config_set_visible(mut cfg, !cfg.is_visible)
+    }
+    let liq_lbl: str = if cfg.show_liquids { "Liquids: ON" } else { "Liquids: OFF" }
+    if kit_vanilla.mc_button_sdk(th, "top.cfg.opt.liquids", liq_lbl, true, marrow.rect(rx + half_w + 4.0f32, y, half_w, 16.0f32)) {
+        config_set_liquids(mut cfg, !cfg.show_liquids)
+    }
+    y += 18.0f32
+    let cmp_lbl: str = if cfg.compact_equal_stacks { "Compact: ON" } else { "Compact: OFF" }
+    if kit_vanilla.mc_button_sdk(th, "top.cfg.opt.compact", cmp_lbl, true, marrow.rect(rx, y, half_w, 16.0f32)) {
+        config_set_compact(mut cfg, !cfg.compact_equal_stacks)
+    }
+    let ext_lbl: str = if cfg.extended_in_main { "Ext Main: ON" } else { "Ext Main: OFF" }
+    if kit_vanilla.mc_button_sdk(th, "top.cfg.opt.extmain", ext_lbl, true, marrow.rect(rx + half_w + 4.0f32, y, half_w, 16.0f32)) {
+        config_set_extended_in_main(mut cfg, !cfg.extended_in_main)
+    }
+    y += 18.0f32
+    let brk_lbl: str = if cfg.show_break_progress == 0u8 { "Break: OFF" } else if cfg.show_break_progress == 1u8 { "Break: BAR" } else { "Break: TXT" }
+    if kit_vanilla.mc_button_sdk(th, "top.cfg.opt.break", brk_lbl, true, marrow.rect(rx, y, half_w, 16.0f32)) {
+        config_set_break_progress(mut cfg, (cfg.show_break_progress + 1u8) % 3u8)
+    }
+    let action: GuiAction = if kit_vanilla.mc_button_sdk(th, "top.cfg.done", "Done", true, marrow.rect(rx + half_w + 4.0f32, y, half_w, 16.0f32)) {
+        .Close
+    } else {
+        .Stay
+    }
+
+    marrow.Ui.r#region("top.cfg.screen", marrow.rect(left, top, total_w, pane_h), true)
+    action
+}
+
+/// Renders the interactive `GuiNote` screen (`The One Probe Read Me`).
+/// When `server_needs_probe == PROBE_NEEDEDHARD`, mode-change buttons are hidden.
+pub fn render_gui_note(mut cfg: TopConfig, server_needs_probe: u8) -> GuiAction needs { marrow.Ui, marrow.Save } {
+    let (raw_vw, raw_vh): (f32, f32) = marrow.Ui.viewport()
+    let vw: f32 = if std.f32.is_finite(raw_vw) && raw_vw > 0.0f32 { raw_vw } else { 640.0f32 }
+    let vh: f32 = if std.f32.is_finite(raw_vh) && raw_vh > 0.0f32 { raw_vh } else { 360.0f32 }
+
+    let pw: f32 = if vw >= 288.0f32 { 276.0f32 } else { snap_px(vw - 12.0f32) }
+    let ph: f32 = if vh >= 196.0f32 { 184.0f32 } else { snap_px(vh - 12.0f32) }
+    let left: f32 = snap_px((vw - pw) * 0.5f32)
+    let top: f32 = snap_px((vh - ph) * 0.5f32)
+    let panel_r: marrow.Rect = marrow.rect(left, top, pw, ph)
+
+    marrow.Ui.capture_mouse()
+    fill_rgba(0.0f32, 0.0f32, vw, vh, COL_BACKDROP)
+
+    let th: kit_vanilla.VanillaTheme = kit_vanilla.VanillaTheme.dark()
+    kit_vanilla.container_panel_sdk(th, "top.note.panel", "The One Probe", panel_r)
+
+    let x: f32 = left + 10.0f32
+    let iw: f32 = pw - 20.0f32
+    let y: f32 = top + 22.0f32
+    let rf: u8 = marrow.GLYPH_FLAG_SHADOW | marrow.GLYPH_FLAG_RICH
+
+    marrow.Ui.glyph_run("top.note.h1", "Things you should know about \u{00A7}6The One Probe", x, y, 0u8, 1.0f32, COL_WHITE, rf)
+    y += 16.0f32
+    marrow.Ui.glyph_run("top.note.b1", "This mod shows a tooltip on screen", x, y, 0u8, 1.0f32, COL_WHITE, marrow.GLYPH_FLAG_SHADOW | marrow.GLYPH_FLAG_BOLD)
+    y += 10.0f32
+    marrow.Ui.glyph_run("top.note.b2", "when you look at a block or an entity.", x, y, 0u8, 1.0f32, COL_WHITE, marrow.GLYPH_FLAG_SHADOW | marrow.GLYPH_FLAG_BOLD)
+    y += 16.0f32
+
+    let eff_mode: u8 = if server_needs_probe == PROBE_NEEDEDHARD { PROBE_NEEDEDHARD } else { cfg.needs_probe }
+    if eff_mode == PROBE_NEEDED {
+        marrow.Ui.glyph_run("top.note.m1", "In this pack the probe is configured to be", x, y, 0u8, 1.0f32, COL_GRAY, marrow.GLYPH_FLAG_SHADOW)
+        y += 10.0f32
+        marrow.Ui.glyph_run("top.note.m2", "required in order to see the tooltip.", x, y, 0u8, 1.0f32, COL_GRAY, marrow.GLYPH_FLAG_SHADOW)
+        y += 18.0f32
+    } else if eff_mode == PROBE_NOTNEEDED {
+        marrow.Ui.glyph_run("top.note.m1", "In this pack the probe is configured to be not", x, y, 0u8, 1.0f32, COL_GRAY, marrow.GLYPH_FLAG_SHADOW)
+        y += 10.0f32
+        marrow.Ui.glyph_run("top.note.m2", "required in order to see the tooltip.", x, y, 0u8, 1.0f32, COL_GRAY, marrow.GLYPH_FLAG_SHADOW)
+        y += 18.0f32
+    } else if eff_mode == PROBE_NEEDEDHARD {
+        marrow.Ui.glyph_run("top.note.m1", "In this pack the probe is configured to be", x, y, 0u8, 1.0f32, COL_GRAY, marrow.GLYPH_FLAG_SHADOW)
+        y += 10.0f32
+        marrow.Ui.glyph_run("top.note.m2", "required in order to see the tooltip.", x, y, 0u8, 1.0f32, COL_GRAY, marrow.GLYPH_FLAG_SHADOW)
+        y += 12.0f32
+        marrow.Ui.glyph_run("top.note.m3", "This is set server side.", x, y, 0u8, 1.0f32, COL_WARN, marrow.GLYPH_FLAG_SHADOW)
+        y += 30.0f32
+    } else {
+        marrow.Ui.glyph_run("top.note.m1", "In this pack the probe is required to see", x, y, 0u8, 1.0f32, COL_GRAY, marrow.GLYPH_FLAG_SHADOW)
+        y += 10.0f32
+        marrow.Ui.glyph_run("top.note.m2", "extended info (when sneaking) but not for", x, y, 0u8, 1.0f32, COL_GRAY, marrow.GLYPH_FLAG_SHADOW)
+        y += 10.0f32
+        marrow.Ui.glyph_run("top.note.m3", "basic information.", x, y, 0u8, 1.0f32, COL_GRAY, marrow.GLYPH_FLAG_SHADOW)
+        y += 12.0f32
+    }
+
+    if eff_mode != PROBE_NEEDEDHARD {
+        marrow.Ui.glyph_run("top.note.chg", "You can change this here:", x, y, 0u8, 1.0f32, COL_GREEN, marrow.GLYPH_FLAG_SHADOW | marrow.GLYPH_FLAG_BOLD)
+        y += 12.0f32
+        let gap: f32 = 5.0f32
+        let bw: f32 = snap_px((iw - gap * 2.0f32) / 3.0f32)
+        let r_need: marrow.Rect = marrow.rect(x, y, bw, 18.0f32)
+        let r_not: marrow.Rect = marrow.rect(x + bw + gap, y, bw, 18.0f32)
+        let r_ext: marrow.Rect = marrow.rect(x + (bw + gap) * 2.0f32, y, bw, 18.0f32)
+        if kit_vanilla.mc_button_sdk(th, "top.note.btn.needed", "Needed", true, r_need) {
+            config_set_probe_needed(mut cfg, PROBE_NEEDED)
+        }
+        if eff_mode == PROBE_NEEDED { draw_outline_rgba(r_need, COL_ACTIVE_BD) }
+        if kit_vanilla.mc_button_sdk(th, "top.note.btn.not_needed", "Not needed", true, r_not) {
+            config_set_probe_needed(mut cfg, PROBE_NOTNEEDED)
+        }
+        if eff_mode == PROBE_NOTNEEDED { draw_outline_rgba(r_not, COL_ACTIVE_BD) }
+        if kit_vanilla.mc_button_sdk(th, "top.note.btn.extended", "Extended", true, r_ext) {
+            config_set_probe_needed(mut cfg, PROBE_NEEDEDFOREXTENDED)
+        }
+        if eff_mode == PROBE_NEEDEDFOREXTENDED { draw_outline_rgba(r_ext, COL_ACTIVE_BD) }
+        y += 24.0f32
+    }
+
+    marrow.Ui.glyph_run("top.note.f1", "Sneak-right-click this note or run /top config", x, y, 0u8, 1.0f32, COL_GRAY, marrow.GLYPH_FLAG_SHADOW)
+    y += 10.0f32
+    marrow.Ui.glyph_run("top.note.f2", "for placement, presets, and scale settings.", x, y, 0u8, 1.0f32, COL_GRAY, marrow.GLYPH_FLAG_SHADOW)
+
+    let by: f32 = top + ph - 26.0f32
+    let half_w: f32 = snap_px((iw - 6.0f32) * 0.5f32)
+    let action: GuiAction = .Stay
+    if kit_vanilla.mc_button_sdk(th, "top.note.btn.config", "Open Config", true, marrow.rect(x, by, half_w, 18.0f32)) {
+        action = .OpenConfig
+    }
+    if kit_vanilla.mc_button_sdk(th, "top.note.btn.close", "Close", true, marrow.rect(x + half_w + 6.0f32, by, half_w, 18.0f32)) {
+        action = .Close
+    }
+
+    marrow.Ui.r#region("top.note.screen", panel_r, true)
+    action
+}

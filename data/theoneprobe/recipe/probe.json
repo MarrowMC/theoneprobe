@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "C  ",
+    " n ",
+    "  r"
+  ],
+  "key": {
+    "C": "minecraft:comparator",
+    "n": "minecraft:gold_nugget",
+    "r": "minecraft:redstone"
+  },
+  "result": {
+    "id": "theoneprobe:probe"
+  }
+}

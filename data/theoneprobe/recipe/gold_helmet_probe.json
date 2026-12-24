@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:crafting_transmute",
+  "input": "minecraft:golden_helmet",
+  "material": "theoneprobe:probe",
+  "result": {
+    "id": "theoneprobe:gold_helmet_probe"
+  }
+}

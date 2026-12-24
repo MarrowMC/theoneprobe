@@ -1,0 +1,515 @@
+namespace theoneprobe
+
+// Lazy, cached, zero-hardcoded-table registry, display-name, localization,
+// and block-state property resolver backed by Marrow's live SDK.
+
+priv const VCAT_CFG_KEY: str = "ui.vanilla_catalog_vcat_hex"
+priv const VCAT_MAGIC: u32 = 0x5441_4356u32
+priv const VCAT_HEADER_BYTES: u64 = 16u64
+priv const VCAT_ENTRY_FIXED_BYTES: u64 = 20u64
+priv const MAX_VCAT_HEX_BYTES: u64 = 8u64 * 1024u64 * 1024u64
+priv const MAX_REG_BYTES: u64 = 4u64 * 1024u64 * 1024u64
+priv const MAX_AGE_PROBE: i32 = 64i32
+priv const MAX_AGE_CACHE_CAP: u64 = 1024u64
+
+/// Cached reverse maps from `xxh64("ns:path", 0)` to registry IDs and display names.
+pub struct CatalogCache {
+    /// `minecraft:item` `xxh64 -> "ns:path"`.
+    pub items: Map<u64, str>
+    /// `minecraft:fluid` `xxh64 -> "ns:path"`.
+    pub fluids: Map<u64, str>
+    /// `minecraft:entity_type` `xxh64 -> "ns:path"`.
+    pub entities: Map<u64, str>
+    /// `minecraft:mob_effect` `xxh64 -> "ns:path"`.
+    pub effects: Map<u64, str>
+    /// `VCAT` v1 item & fluid `xxh64 -> display_name`.
+    pub display_names: Map<u64, str>
+    /// Cached `maxAge` for blocks with an integer `age` property (`base_id_hash -> max_age`).
+    pub max_age_cache: Map<u64, i32>
+    /// Whether `items` was hydrated from `Data.registry_ids`.
+    pub items_loaded: bool
+    /// Whether `fluids` was hydrated from `Data.registry_ids`.
+    pub fluids_loaded: bool
+    /// Whether `entities` was hydrated from `Data.registry_ids`.
+    pub entities_loaded: bool
+    /// Whether `effects` was hydrated from `Data.registry_ids`.
+    pub effects_loaded: bool
+    /// Last hydrated `VCAT` hex string length.
+    pub vcat_len: u64
+    /// Last hydrated `VCAT` hex string `xxh64`.
+    pub vcat_hash: u64
+    /// Tick of last failed `VCAT` probe (avoids re-reading every frame before publish).
+    pub last_vcat_check_tick: u64
+}
+
+/// Creates an empty `CatalogCache`.
+pub fn CatalogCache.new() -> CatalogCache {
+    CatalogCache {
+        items: Map.new<u64, str>(),
+        fluids: Map.new<u64, str>(),
+        entities: Map.new<u64, str>(),
+        effects: Map.new<u64, str>(),
+        display_names: Map.new<u64, str>(),
+        max_age_cache: Map.new<u64, i32>(),
+        items_loaded: false,
+        fluids_loaded: false,
+        entities_loaded: false,
+        effects_loaded: false,
+        vcat_len: 0u64,
+        vcat_hash: 0u64,
+        last_vcat_check_tick: 0u64,
+    }
+}
+
+/// Clears cached dynamic entries (for example on world reload).
+pub fn catalog_reset_dynamic(mut cat: CatalogCache) {
+    cat.max_age_cache.clear()
+    cat.items_loaded = false
+    cat.fluids_loaded = false
+    cat.entities_loaded = false
+    cat.effects_loaded = false
+    cat.vcat_len = 0u64
+    cat.vcat_hash = 0u64
+    cat.last_vcat_check_tick = 0u64
+}
+
+priv fn load_registry_map(reg_id: str, mut dst: Map<u64, str>) -> bool needs { marrow.Data } {
+    let rh: u64 = std.hash.xxh64(reg_id, 0u64)
+    let empty: [u8; 0] = []
+    let total: i64 = marrow.Data.registry_ids(rh, mut empty)
+    if total < 0i64 || total.to_u64() > MAX_REG_BYTES {
+        return false
+    }
+    if total == 0i64 {
+        return true
+    }
+    let want: u64 = total.to_u64()
+    let buf: Vec<u8> = Vec.filled<u8>(want, 0u8)
+    let got: i64 = marrow.Data.registry_ids(rh, mut buf.view_of_mut())
+    if got != total {
+        return false
+    }
+    dst.clear()
+    let raw: [u8] = buf.view_of()
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= raw.len() {
+        if i == raw.len() || raw[i] == '\n' {
+            let end: u64 = if i > start && raw[i - 1u64] == '\r' { i - 1u64 } else { i }
+            if end > start {
+                let line: [u8] = raw[start..end]
+                if std.bytes.is_valid_utf8(line) {
+                    let h: u64 = std.hash.xxh64(line, 0u64)
+                    let s: str = slice_to_str_safe(line)
+                    if h != 0u64 && !s.is_empty() {
+                        dst.insert(h, move s)
+                    }
+                }
+            }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn decode_vcat_hex(hex: str) -> Option<Vec<u8>> {
+    let raw: [u8] = hex
+    if raw.len() == 0u64 || raw.len() > MAX_VCAT_HEX_BYTES {
+        return .None
+    }
+    prim.decode_hex_bytes(raw)
+}
+
+/// Parses a binary `VCAT` v1 snapshot into `cat.display_names` (and `items`/`fluids` if missing).
+pub fn catalog_ingest_vcat_bytes(mut cat: CatalogCache, raw: [u8]) -> bool {
+    let n: u64 = raw.len()
+    if n < VCAT_HEADER_BYTES {
+        return false
+    }
+    if wire.get_u32_le(raw, 0u64) != VCAT_MAGIC
+        || wire.get_u16_le(raw, 4u64) != 1u16
+        || wire.get_u32_le(raw, 12u64).to_u64() != n
+    {
+        return false
+    }
+    let count: u64 = wire.get_u32_le(raw, 8u64).to_u64()
+    let pos: u64 = VCAT_HEADER_BYTES
+    let i: u64 = 0u64
+    while i < count {
+        if n - pos < VCAT_ENTRY_FIXED_BYTES {
+            return false
+        }
+        let kind: u8 = raw[pos]
+        let id_len: u64 = wire.get_u16_le(raw, pos + 2u64).to_u64()
+        let name_len: u64 = wire.get_u16_le(raw, pos + 4u64).to_u64()
+        let tab_len: u64 = wire.get_u16_le(raw, pos + 6u64).to_u64()
+        let id_hash: u64 = wire.get_u64_le(raw, pos + 12u64)
+        let s0: u64 = pos + VCAT_ENTRY_FIXED_BYTES
+        let rem: u64 = n - s0
+        if id_len > rem || name_len > rem - id_len || tab_len > rem - id_len - name_len {
+            return false
+        }
+        if id_hash != 0u64 && id_len > 0u64 {
+            let id_sl: [u8] = raw[s0..s0 + id_len]
+            if std.bytes.is_valid_utf8(id_sl) {
+                let id_s: str = slice_to_str_safe(id_sl)
+                if kind == 1u8 {
+                    if !cat.fluids.contains(id_hash) {
+                        cat.fluids.insert(id_hash, move id_s)
+                    }
+                } else if !cat.items.contains(id_hash) {
+                    cat.items.insert(id_hash, move id_s)
+                }
+            }
+            if name_len > 0u64 {
+                let nm_sl: [u8] = raw[s0 + id_len..s0 + id_len + name_len]
+                if std.bytes.is_valid_utf8(nm_sl) {
+                    let nm: str = slice_to_str_safe(nm_sl)
+                    if !nm.is_empty() {
+                        cat.display_names.insert(id_hash, move nm)
+                    }
+                }
+            }
+        }
+        pos = s0 + id_len + name_len + tab_len
+        i += 1u64
+    }
+    true
+}
+
+/// Ensures registry ID maps and `VCAT` display names are hydrated when available.
+pub fn catalog_ensure_loaded(mut cat: CatalogCache) needs { marrow.Core, marrow.Data } {
+    if !cat.items_loaded {
+        cat.items_loaded = load_registry_map("minecraft:item", mut cat.items)
+    }
+    if !cat.fluids_loaded {
+        cat.fluids_loaded = load_registry_map("minecraft:fluid", mut cat.fluids)
+    }
+    if !cat.entities_loaded {
+        cat.entities_loaded = load_registry_map("minecraft:entity_type", mut cat.entities)
+    }
+    if !cat.effects_loaded {
+        cat.effects_loaded = load_registry_map("minecraft:mob_effect", mut cat.effects)
+    }
+    let now_tick: u64 = marrow.Core.tick()
+    if cat.vcat_len == 0u64 && (cat.last_vcat_check_tick == 0u64 || now_tick >= cat.last_vcat_check_tick + 20u64) {
+        cat.last_vcat_check_tick = if now_tick == 0u64 { 1u64 } else { now_tick }
+        let hex: str = marrow.Core.cfg_get_str(VCAT_CFG_KEY, "")
+        if hex.len() > 0u64 && hex.len() <= MAX_VCAT_HEX_BYTES {
+            let h: u64 = std.hash.xxh64(hex, 0u64)
+            if hex.len() != cat.vcat_len || h != cat.vcat_hash {
+                if decode_vcat_hex(hex) is .Some(bytes) {
+                    if catalog_ingest_vcat_bytes(mut cat, bytes.view_of()) {
+                        cat.vcat_len = hex.len()
+                        cat.vcat_hash = h
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Looks up a translation key in `marrow.Assets.localize`.
+pub fn localize_key(key: str) -> Option<str> needs { marrow.Assets } {
+    if key.is_empty() {
+        return .None
+    }
+    let kh: u64 = std.hash.xxh64(key, 0u64)
+    let buf: [u8; 256] = [0u8; 256]
+    let total: u32 = marrow.Assets.localize(kh, mut buf)
+    if total == 0u32 {
+        return .None
+    }
+    let n: u64 = if total.to_u64() <= 256u64 { total.to_u64() } else { 256u64 }
+    let sl: [u8] = buf[0u64..n]
+    if !std.bytes.is_valid_utf8(sl) {
+        return .None
+    }
+    let s: str = slice_to_str_safe(sl)
+    if s.is_empty() { .None } else { .Some(move s) }
+}
+
+/// Builds a standard Minecraft translation key `"<prefix>.<ns>.<path_with_dots>"`.
+pub fn make_desc_id(prefix: str, id: str) -> str {
+    let ns: str = id_namespace(id)
+    let path: str = id_path(id).replace("/", ".")
+    "${prefix}.${ns}.${path}"
+}
+
+/// Formats a registry path like `"redstone_wire"` as `"Redstone Wire"` only when
+/// neither `Assets.localize` nor `VCAT` has an entry (until GAP-TOP-07 lands).
+pub fn humanize_path_fallback(id: str) -> str {
+    let p: str = id_path(id)
+    let raw: [u8] = p
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len())
+    let cap_next: bool = true
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let c: u8 = raw[i]
+        if c == '_' || c == '/' {
+            out.push_byte(' ')
+            cap_next = true
+        } else if cap_next && c >= 'a' && c <= 'z' {
+            out.push_byte(c - 32u8)
+            cap_next = false
+        } else {
+            out.push_byte(c)
+            cap_next = false
+        }
+        i += 1u64
+    }
+    bytes_to_str_safe(out)
+}
+
+/// Resolves a block's display name via `Assets.localize`, then `VCAT`, then generic path fallback.
+pub fn resolve_block_name(cat: CatalogCache, block_id: str) -> str needs { marrow.Assets } {
+    if localize_key(make_desc_id("block", block_id)) is .Some(loc) {
+        return loc
+    }
+    if localize_key(make_desc_id("item", block_id)) is .Some(loc_i) {
+        return loc_i
+    }
+    let h: u64 = std.hash.xxh64(block_id, 0u64)
+    if cat.display_names.lookup(h) is .Some(nm) {
+        return nm
+    }
+    humanize_path_fallback(block_id)
+}
+
+/// Resolves an item's display name via `Assets.localize`, then `VCAT`, then generic path fallback.
+pub fn resolve_item_name(cat: CatalogCache, item_id: str, item_hash: u64) -> str needs { marrow.Assets } {
+    if !item_id.is_empty() {
+        if localize_key(make_desc_id("item", item_id)) is .Some(loc) {
+            return loc
+        }
+        if localize_key(make_desc_id("block", item_id)) is .Some(loc_b) {
+            return loc_b
+        }
+    }
+    let h: u64 = if item_hash != 0u64 { item_hash } else if !item_id.is_empty() { std.hash.xxh64(item_id, 0u64) } else { 0u64 }
+    if h != 0u64 {
+        if cat.display_names.lookup(h) is .Some(nm) {
+            return nm
+        }
+    }
+    if !item_id.is_empty() {
+        humanize_path_fallback(item_id)
+    } else {
+        "Unknown"
+    }
+}
+
+/// Resolves a fluid or chemical display name via `Assets.localize`, then `VCAT`, then path fallback.
+pub fn resolve_fluid_name(cat: CatalogCache, fluid_id: str, fluid_hash: u64) -> str needs { marrow.Assets } {
+    if !fluid_id.is_empty() {
+        if localize_key(make_desc_id("block", fluid_id)) is .Some(loc) {
+            return loc
+        }
+        if localize_key(make_desc_id("fluid", fluid_id)) is .Some(loc_f) {
+            return loc_f
+        }
+        if localize_key(make_desc_id("chemical", fluid_id)) is .Some(loc_c) {
+            return loc_c
+        }
+    }
+    if fluid_hash != 0u64 {
+        if cat.display_names.lookup(fluid_hash) is .Some(nm) {
+            return nm
+        }
+    }
+    if !fluid_id.is_empty() {
+        humanize_path_fallback(fluid_id)
+    } else {
+        "Fluid"
+    }
+}
+
+/// Resolves an entity type's display name via `Assets.localize`, then path fallback (GAP-TOP-07).
+pub fn resolve_entity_type_name(entity_id: str) -> str needs { marrow.Assets } {
+    if localize_key(make_desc_id("entity", entity_id)) is .Some(loc) {
+        return loc
+    }
+    humanize_path_fallback(entity_id)
+}
+
+/// Resolves a mod display name from a resource namespace.
+/// Uses upstream's `StringUtils.capitalize(ns)` fallback until GAP-TOP-08 adds
+/// `Core.mod_name_for_namespace` (no hardcoded third-party mod table).
+pub fn resolve_mod_name(ns: str) -> str {
+    if ns.is_empty() || ns == "minecraft" {
+        "Minecraft"
+    } else if ns == MOD_ID {
+        "The One Probe"
+    } else {
+        capitalize_ascii(ns)
+    }
+}
+
+/// Returns `true` when `item_hash` is known to be a registered `minecraft:item`.
+pub fn catalog_has_item(cat: CatalogCache, item_hash: u64) -> bool {
+    item_hash != 0u64 && cat.items.contains(item_hash)
+}
+
+/// Looks up an item `"ns:path"` by `xxh64` hash.
+pub fn catalog_item_id(cat: CatalogCache, item_hash: u64) -> str {
+    cat.items.lookup(item_hash) ?? ""
+}
+
+/// Looks up a fluid `"ns:path"` by `xxh64` hash.
+pub fn catalog_fluid_id(cat: CatalogCache, fluid_hash: u64) -> str {
+    cat.fluids.lookup(fluid_hash) ?? ""
+}
+
+/// Looks up an entity type `"ns:path"` by `xxh64` hash.
+pub fn catalog_entity_id(cat: CatalogCache, type_hash: u64) -> str {
+    cat.entities.lookup(type_hash) ?? ""
+}
+
+/// Looks up a mob effect `"ns:path"` by `xxh64` hash.
+pub fn catalog_effect_id(cat: CatalogCache, effect_hash: u64) -> str {
+    cat.effects.lookup(effect_hash) ?? ""
+}
+
+// ---------------------------------------------------------------------------
+// Block-state string reading & parsing (`ns:path[k=v,...]`)
+// ---------------------------------------------------------------------------
+
+/// Reads `WorldRead.block_state_name(state)` into an owned `str` (or `""` if unknown).
+pub fn read_block_state_name(state: u32) -> str needs { marrow.WorldRead } {
+    let buf: [u8; 512] = [0u8; 512]
+    let n: i64 = marrow.WorldRead.block_state_name(state, mut buf)
+    if n <= 0i64 {
+        return ""
+    }
+    let len: u64 = n.to_u64()
+    if len <= 512u64 {
+        return slice_to_str_safe(buf[0u64..len])
+    }
+    if len > 4096u64 {
+        return ""
+    }
+    let big: Vec<u8> = Vec.filled<u8>(len, 0u8)
+    let n2: i64 = marrow.WorldRead.block_state_name(state, mut big.view_of_mut())
+    if n2 != n {
+        return ""
+    }
+    slice_to_str_safe(big.view_of())
+}
+
+/// Extracts the base `"ns:path"` block ID from `"ns:path[k=v,...]"`.
+pub fn state_base_id(state_name: str) -> str {
+    let raw: [u8] = state_name
+    let i: u64 = 0u64
+    while i < raw.len() {
+        if raw[i] == '[' {
+            return slice_to_str_safe(raw[0u64..i])
+        }
+        i += 1u64
+    }
+    state_name.clone()
+}
+
+/// Looks up a property value `key` inside `"ns:path[k=v,...]"`.
+pub fn state_get_prop(state_name: str, key: str) -> Option<str> {
+    let raw: [u8] = state_name
+    let kb: [u8] = key
+    if kb.len() == 0u64 {
+        return .None
+    }
+    let lb: u64 = 0u64
+    while lb < raw.len() && raw[lb] != '[' {
+        lb += 1u64
+    }
+    if lb + 1u64 >= raw.len() {
+        return .None
+    }
+    let end: u64 = raw.len()
+    if raw[end - 1u64] == ']' {
+        end -= 1u64
+    }
+    let p: u64 = lb + 1u64
+    while p < end {
+        let eq: u64 = p
+        while eq < end && raw[eq] != '=' && raw[eq] != ',' {
+            eq += 1u64
+        }
+        let comma: u64 = eq
+        while comma < end && raw[comma] != ',' {
+            comma += 1u64
+        }
+        if eq < comma && raw[eq] == '=' && std.bytes.eq(raw[p..eq], kb) {
+            return .Some(slice_to_str_safe(raw[eq + 1u64..comma]))
+        }
+        p = comma + 1u64
+    }
+    .None
+}
+
+/// Replaces property `key`'s value inside `"ns:path[k=v,...]"` with `new_val`.
+pub fn state_with_prop(state_name: str, key: str, new_val: str) -> Option<str> {
+    let raw: [u8] = state_name
+    let kb: [u8] = key
+    let lb: u64 = 0u64
+    while lb < raw.len() && raw[lb] != '[' {
+        lb += 1u64
+    }
+    if lb + 1u64 >= raw.len() {
+        return .None
+    }
+    let end: u64 = raw.len()
+    if raw[end - 1u64] == ']' {
+        end -= 1u64
+    }
+    let p: u64 = lb + 1u64
+    while p < end {
+        let eq: u64 = p
+        while eq < end && raw[eq] != '=' && raw[eq] != ',' {
+            eq += 1u64
+        }
+        let comma: u64 = eq
+        while comma < end && raw[comma] != ',' {
+            comma += 1u64
+        }
+        if eq < comma && raw[eq] == '=' && std.bytes.eq(raw[p..eq], kb) {
+            let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len() + new_val.len())
+            out.push_bytes(raw[0u64..eq + 1u64])
+            out.push_str(new_val)
+            out.push_bytes(raw[comma..raw.len()])
+            return .Some(bytes_to_str_safe(out))
+        }
+        p = comma + 1u64
+    }
+    .None
+}
+
+/// Dynamically discovers the maximum integer `age` property value for `state_name`
+/// by probing `WorldRead.block_state_id` (cached per `base_id`, zero hardcoded crop tables).
+pub fn discover_max_age(mut cat: CatalogCache, base_id: str, state_name: str, cur_age: i32) -> i32 needs { marrow.WorldRead } {
+    if cur_age < 0i32 || cur_age > MAX_AGE_PROBE {
+        return 0i32
+    }
+    let bh: u64 = std.hash.xxh64(base_id, 0u64)
+    if cat.max_age_cache.lookup(bh) is .Some(cached) {
+        if cached >= cur_age {
+            return cached
+        }
+    }
+    let best: i32 = cur_age
+    let probe: i32 = cur_age + 1i32
+    while probe <= MAX_AGE_PROBE {
+        let .Some(cand) = state_with_prop(state_name, "age", "${probe}") else {
+            break
+        }
+        if marrow.WorldRead.block_state_id(cand).is_some() {
+            best = probe
+            probe += 1i32
+        } else {
+            break
+        }
+    }
+    if cat.max_age_cache.len() < MAX_AGE_CACHE_CAP {
+        cat.max_age_cache.insert(bh, best)
+    }
+    best
+}

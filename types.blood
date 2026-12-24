@@ -1,0 +1,1426 @@
+namespace theoneprobe
+
+// Core types, styles, flat arena-indexed ProbeInfo element tree, formatting,
+// and color/text-style helpers for The One Probe (unofficial Marrow port).
+
+/// Minecraft resource namespace and Marrow mod identifier.
+pub const MOD_ID: str = "theoneprobe"
+
+/// Probe requirement mode: probe is not needed (always visible).
+pub const PROBE_NOTNEEDED: u8 = 0u8
+/// Probe requirement mode: probe is needed (client may override in GuiNote).
+pub const PROBE_NEEDED: u8 = 1u8
+/// Probe requirement mode: probe is needed and enforced server-side.
+pub const PROBE_NEEDEDHARD: u8 = 2u8
+/// Probe requirement mode: probe is needed for extended info only (default).
+pub const PROBE_NEEDEDFOREXTENDED: u8 = 3u8
+
+/// GUI identifier for `GuiConfig` in `S2C_OPEN_GUI`.
+pub const GUI_CONFIG: u8 = 0u8
+/// GUI identifier for `GuiNote` in `S2C_OPEN_GUI`.
+pub const GUI_NOTE: u8 = 1u8
+
+/// Local Marrow screen ID for `GuiConfig` (non-zero, `0x5401`).
+pub const SCREEN_ID_CONFIG: u16 = 0x5401u16
+/// Local Marrow screen ID for `GuiNote` (non-zero, `0x5402`).
+pub const SCREEN_ID_NOTE: u16 = 0x5402u16
+
+/// Sentinel component metadata ID indicating an un-interned non-empty patch.
+pub const META_ID_INVALID: u32 = 0xFFFF_FFFFu32
+
+/// Maximum elements allowed in a single `ProbeInfo` tree.
+pub const MAX_PROBE_ELEMENTS: u64 = 256u64
+/// Maximum nesting depth allowed in a single `ProbeInfo` tree.
+pub const MAX_PROBE_DEPTH: u32 = 8u32
+/// Maximum UTF-8 byte length of a single text/label/id field in a packet.
+pub const MAX_ELEMENT_STR_BYTES: u64 = 512u64
+/// Sentinel index representing "no node" inside `ProbeInfo`.
+pub const NODE_NONE: u32 = 0xFFFF_FFFFu32
+
+/// Default spacing between children of a horizontal panel (GUI pixels).
+pub const HORIZONTAL_DEFAULT_SPACING: i32 = 5i32
+/// Default spacing between children of a vertical panel (GUI pixels).
+pub const VERTICAL_DEFAULT_SPACING: i32 = 2i32
+
+/// Detail level requested and rendered for a probe inspection.
+@derive(Copy, Eq)
+pub enum ProbeMode {
+    /// Standard tooltip view.
+    Normal,
+    /// Extended tooltip view (sneaking or `extendedInMain`).
+    Extended,
+    /// Creative debug view (requires holding `theoneprobe:creativeprobe`).
+    Debug,
+}
+
+/// Converts a `ProbeMode` to its wire byte (`0..=2`).
+pub fn probe_mode_to_u8(m: ProbeMode) -> u8 {
+    match m {
+        .Normal => 0u8,
+        .Extended => 1u8,
+        .Debug => 2u8,
+    }
+}
+
+/// Decodes a `ProbeMode` from its wire byte (`0..=2`).
+pub fn probe_mode_from_u8(v: u8) -> Option<ProbeMode> {
+    match v {
+        0u8 => .Some(.Normal),
+        1u8 => .Some(.Extended),
+        2u8 => .Some(.Debug),
+        _ => .None,
+    }
+}
+
+/// Per-feature visibility setting matching upstream `IProbeConfig.ConfigMode`.
+@derive(Copy, Eq)
+pub enum ConfigMode {
+    /// Never show.
+    Not,
+    /// Always show.
+    Normal,
+    /// Show only in `ProbeMode.Extended`.
+    Extended,
+}
+
+/// Returns `true` when a feature with `cfg` should display in `mode`
+/// (exact upstream `Tools.show` semantics).
+pub fn should_show(mode: ProbeMode, cfg: ConfigMode) -> bool {
+    cfg == .Normal || (cfg == .Extended && mode == .Extended)
+}
+
+/// Serializes a `ConfigMode` to its upstream config string.
+pub fn config_mode_name(m: ConfigMode) -> str {
+    match m {
+        .Not => "NOT",
+        .Normal => "NORMAL",
+        .Extended => "EXTENDED",
+    }
+}
+
+/// Parses a `ConfigMode` from an upstream name or ordinal (`0`/`1`/`2`).
+pub fn parse_config_mode(raw: str, fallback: ConfigMode) -> ConfigMode {
+    let t: str = raw.trim()
+    if t == "NOT" || t == "not" || t == "0" {
+        .Not
+    } else if t == "NORMAL" || t == "normal" || t == "1" {
+        .Normal
+    } else if t == "EXTENDED" || t == "extended" || t == "2" {
+        .Extended
+    } else {
+        fallback
+    }
+}
+
+/// Numeric formatting style for progress bars, energy, and tanks.
+@derive(Copy, Eq)
+pub enum NumberFormat {
+    /// Full integer digits plus suffix.
+    Full,
+    /// Compact SI-prefixed format (for example `3.5 kFE`, `1.5B`).
+    Compact,
+    /// Comma-grouped integer digits plus suffix.
+    Commas,
+    /// Suffix only (no number).
+    None,
+}
+
+/// Converts a `NumberFormat` to its wire byte (`0..=3`).
+pub fn number_format_to_u8(f: NumberFormat) -> u8 {
+    match f {
+        .Full => 0u8,
+        .Compact => 1u8,
+        .Commas => 2u8,
+        .None => 3u8,
+    }
+}
+
+/// Decodes a `NumberFormat` from its wire byte (`0..=3`).
+pub fn number_format_from_u8(v: u8) -> Option<NumberFormat> {
+    match v {
+        0u8 => .Some(.Full),
+        1u8 => .Some(.Compact),
+        2u8 => .Some(.Commas),
+        3u8 => .Some(.None),
+        _ => .None,
+    }
+}
+
+/// Serializes a `NumberFormat` to its upstream config string.
+pub fn number_format_name(f: NumberFormat) -> str {
+    match f {
+        .Full => "FULL",
+        .Compact => "COMPACT",
+        .Commas => "COMMAS",
+        .None => "NONE",
+    }
+}
+
+/// Parses a `NumberFormat` from its upstream config string.
+pub fn parse_number_format(raw: str, fallback: NumberFormat) -> NumberFormat {
+    let t: str = raw.trim()
+    if t == "FULL" || t == "full" {
+        .Full
+    } else if t == "COMPACT" || t == "compact" {
+        .Compact
+    } else if t == "COMMAS" || t == "commas" {
+        .Commas
+    } else if t == "NONE" || t == "none" {
+        .None
+    } else {
+        fallback
+    }
+}
+
+/// Alignment of children in a panel or text in a progress bar.
+@derive(Copy, Eq)
+pub enum ElementAlignment {
+    /// Align to the top (horizontal panel) or left (vertical panel / bar).
+    TopLeft,
+    /// Center along the cross axis (or bar width).
+    Center,
+    /// Align to the bottom (horizontal panel) or right (vertical panel / bar).
+    BottomRight,
+}
+
+/// Converts an `ElementAlignment` to its wire byte (`0..=2`).
+pub fn alignment_to_u8(a: ElementAlignment) -> u8 {
+    match a {
+        .TopLeft => 0u8,
+        .Center => 1u8,
+        .BottomRight => 2u8,
+    }
+}
+
+/// Decodes an `ElementAlignment` from its wire byte (`0..=2`).
+pub fn alignment_from_u8(v: u8) -> Option<ElementAlignment> {
+    match v {
+        0u8 => .Some(.TopLeft),
+        1u8 => .Some(.Center),
+        2u8 => .Some(.BottomRight),
+        _ => .None,
+    }
+}
+
+/// Total number of configurable `TextStyleClass` variants.
+pub const TEXT_STYLE_COUNT: u64 = 11u64
+
+/// Configurable semantic text style class matching upstream `TextStyleClass`.
+@derive(Copy, Eq)
+pub enum TextStyleClass {
+    /// Mod display name (`{=m=}`).
+    ModName,
+    /// Block or entity name (`{=n=}`).
+    Name,
+    /// Neutral information (`{=i=}`).
+    Info,
+    /// Important information (`{=I=}`).
+    InfoImp,
+    /// Warning status (`{=w=}`).
+    Warning,
+    /// Error status (`{=e=}`).
+    Error,
+    /// Obsolete/deprecated text (`{=O=}`).
+    Obsolete,
+    /// Field label (`{=l=}`).
+    Label,
+    /// Positive/ready status (`{=o=}`).
+    Ok,
+    /// Highlighted text (`{=6=}`).
+    Highlighted,
+    /// Progress text when bar is disabled (`{=p=}`).
+    Progress,
+}
+
+/// Returns the dense index (`0..11`) of `c`.
+pub fn text_style_index(c: TextStyleClass) -> u64 {
+    match c {
+        .ModName => 0u64,
+        .Name => 1u64,
+        .Info => 2u64,
+        .InfoImp => 3u64,
+        .Warning => 4u64,
+        .Error => 5u64,
+        .Obsolete => 6u64,
+        .Label => 7u64,
+        .Ok => 8u64,
+        .Highlighted => 9u64,
+        .Progress => 10u64,
+    }
+}
+
+/// Returns the `TextStyleClass` for dense index `0..11`, if valid.
+pub fn text_style_from_index(i: u64) -> Option<TextStyleClass> {
+    match i {
+        0u64 => .Some(.ModName),
+        1u64 => .Some(.Name),
+        2u64 => .Some(.Info),
+        3u64 => .Some(.InfoImp),
+        4u64 => .Some(.Warning),
+        5u64 => .Some(.Error),
+        6u64 => .Some(.Obsolete),
+        7u64 => .Some(.Label),
+        8u64 => .Some(.Ok),
+        9u64 => .Some(.Highlighted),
+        10u64 => .Some(.Progress),
+        _ => .None,
+    }
+}
+
+/// Returns the upstream single-byte code token for `c`.
+pub fn text_style_code(c: TextStyleClass) -> u8 {
+    match c {
+        .ModName => 'm',
+        .Name => 'n',
+        .Info => 'i',
+        .InfoImp => 'I',
+        .Warning => 'w',
+        .Error => 'e',
+        .Obsolete => 'O',
+        .Label => 'l',
+        .Ok => 'o',
+        .Highlighted => '6',
+        .Progress => 'p',
+    }
+}
+
+/// Parses an upstream single-byte style token into a `TextStyleClass`.
+pub fn text_style_from_code(b: u8) -> Option<TextStyleClass> {
+    match b {
+        'm' => .Some(.ModName),
+        'n' => .Some(.Name),
+        'i' => .Some(.Info),
+        'I' => .Some(.InfoImp),
+        'w' => .Some(.Warning),
+        'e' => .Some(.Error),
+        'O' => .Some(.Obsolete),
+        'l' => .Some(.Label),
+        'o' => .Some(.Ok),
+        '6' => .Some(.Highlighted),
+        'p' => .Some(.Progress),
+        _ => .None,
+    }
+}
+
+/// Returns the upstream config key suffix (`style.<ReadableName>`) for `c`.
+pub fn text_style_readable_name(c: TextStyleClass) -> str {
+    match c {
+        .ModName => "ModName",
+        .Name => "Name",
+        .Info => "Info",
+        .InfoImp => "InfoImportant",
+        .Warning => "Warning",
+        .Error => "Error",
+        .Obsolete => "Obsolete",
+        .Label => "Label",
+        .Ok => "Ok",
+        .Highlighted => "High",
+        .Progress => "Progress",
+    }
+}
+
+/// Returns the upstream default style string for `c`.
+pub fn text_style_default(c: TextStyleClass) -> str {
+    match c {
+        .ModName => "blue,italic",
+        .Name => "white",
+        .Info => "white",
+        .InfoImp => "blue",
+        .Warning => "yellow",
+        .Error => "red,bold",
+        .Obsolete => "gray,strikethrough",
+        .Label => "gray",
+        .Ok => "green",
+        .Highlighted => "gold",
+        .Progress => "white",
+    }
+}
+
+/// Returns the `{=<code>=}` marker for `c`.
+pub fn style_tag(c: TextStyleClass) -> str {
+    match c {
+        .ModName => "{=m=}",
+        .Name => "{=n=}",
+        .Info => "{=i=}",
+        .InfoImp => "{=I=}",
+        .Warning => "{=w=}",
+        .Error => "{=e=}",
+        .Obsolete => "{=O=}",
+        .Label => "{=l=}",
+        .Ok => "{=o=}",
+        .Highlighted => "{=6=}",
+        .Progress => "{=p=}",
+    }
+}
+
+/// Builds a styled string `"{=<c>=}<text>"`.
+pub fn styled_text(c: TextStyleClass, text: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(text.len() + 5u64)
+    b.push_str(style_tag(c))
+    b.push_str(text)
+    bytes_to_str_safe(b)
+}
+
+/// Builds a label + info string `"{=l=}<label>{=i=}<value>"`.
+pub fn label_info(label: str, value: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(label.len() + value.len() + 10u64)
+    b.push_str("{=l=}")
+    b.push_str(label)
+    b.push_str("{=i=}")
+    b.push_str(value)
+    bytes_to_str_safe(b)
+}
+
+/// Builds a label + styled value string `"{=l=}<label>{=<c>=}<value>"`.
+pub fn label_styled(label: str, c: TextStyleClass, value: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(label.len() + value.len() + 10u64)
+    b.push_str("{=l=}")
+    b.push_str(label)
+    b.push_str(style_tag(c))
+    b.push_str(value)
+    bytes_to_str_safe(b)
+}
+
+/// Safely converts a `std.bytes.Bytes` buffer to `str`, returning `""` on invalid UTF-8.
+pub fn bytes_to_str_safe(b: std.bytes.Bytes) -> str {
+    try { b.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+/// Safely converts a UTF-8 byte slice to `str`, returning `""` on invalid UTF-8.
+pub fn slice_to_str_safe(raw: [u8]) -> str {
+    try { std.text.from_utf8_slice(raw)? } catch { std.Malformed { .. } => "" }
+}
+
+/// Truncates `s` to at most `max_bytes` on a valid UTF-8 character boundary.
+pub fn clamp_utf8(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes {
+        return s.clone()
+    }
+    let cut: u64 = s.floor_char_boundary(max_bytes)
+    let raw: [u8] = s
+    slice_to_str_safe(raw[0u64..cut])
+}
+
+/// Outer tooltip box placement and border style (colors in upstream `0xAARRGGBB`).
+@derive(Copy, Eq)
+pub struct OverlayStyle {
+    /// Distance from left edge in GUI px, or `-1` when unset.
+    pub left_x: i32
+    /// Distance from right edge in GUI px, or `-1` when unset.
+    pub right_x: i32
+    /// Distance from top edge in GUI px, or `-1` when unset.
+    pub top_y: i32
+    /// Distance from bottom edge in GUI px, or `-1` when unset.
+    pub bottom_y: i32
+    /// Border thickness in GUI px (`0` disables box and border).
+    pub border_thickness: i32
+    /// Outer border inset offset in GUI px (`0..=20`).
+    pub border_offset: i32
+    /// Border color in `0xAARRGGBB`.
+    pub border_color_argb: u32
+    /// Fill color in `0xAARRGGBB`.
+    pub box_color_argb: u32
+}
+
+/// Returns the default upstream `OverlayStyle`.
+pub fn overlay_style_default() -> OverlayStyle {
+    OverlayStyle {
+        left_x: 5i32,
+        right_x: -1i32,
+        top_y: 5i32,
+        bottom_y: -1i32,
+        border_thickness: 2i32,
+        border_offset: 0i32,
+        border_color_argb: 0xFF99_9999u32,
+        box_color_argb: 0x5500_6699u32,
+    }
+}
+
+/// Panel layout options for horizontal and vertical containers.
+@derive(Copy, Eq)
+pub struct LayoutStyle {
+    /// Whether `border_color_argb` is drawn (1px border + 3px inner inset).
+    pub has_border: bool
+    /// Optional 1px border color in `0xAARRGGBB`.
+    pub border_color_argb: u32
+    /// Cross-axis child alignment.
+    pub alignment: ElementAlignment
+    /// Gap between adjacent children in GUI px (`-1` selects panel default).
+    pub spacing: i32
+    /// Top padding in GUI px.
+    pub pad_top: i32
+    /// Bottom padding in GUI px.
+    pub pad_bottom: i32
+    /// Left padding in GUI px.
+    pub pad_left: i32
+    /// Right padding in GUI px.
+    pub pad_right: i32
+}
+
+/// Returns the default `LayoutStyle` with no border and `-1` (auto) spacing.
+pub fn layout_style_default() -> LayoutStyle {
+    LayoutStyle {
+        has_border: false,
+        border_color_argb: 0u32,
+        alignment: .TopLeft,
+        spacing: -1i32,
+        pad_top: 0i32,
+        pad_bottom: 0i32,
+        pad_left: 0i32,
+        pad_right: 0i32,
+    }
+}
+
+/// Returns a `LayoutStyle` centered on its cross axis with optional spacing.
+pub fn layout_style_centered(spacing: i32) -> LayoutStyle {
+    let s: LayoutStyle = layout_style_default()
+    s.alignment = .Center
+    s.spacing = spacing
+    s
+}
+
+/// Returns a `LayoutStyle` with a 1px border in `0xAARRGGBB` and given spacing.
+pub fn layout_style_bordered(border_argb: u32, spacing: i32) -> LayoutStyle {
+    let s: LayoutStyle = layout_style_default()
+    if border_argb != 0u32 {
+        s.has_border = true
+        s.border_color_argb = border_argb
+    }
+    s.spacing = spacing
+    s
+}
+
+/// Style for progress bars, life bars, armor bars, and tank bars.
+pub struct ProgressStyle {
+    /// Bar width in GUI px.
+    pub width: i32
+    /// Bar height in GUI px.
+    pub height: i32
+    /// Border color in `0xAARRGGBB` (`0` disables border).
+    pub border_color_argb: u32
+    /// Background color in `0xAARRGGBB`.
+    pub background_color_argb: u32
+    /// Primary fill color in `0xAARRGGBB`.
+    pub filled_color_argb: u32
+    /// Alternate 1px vertical-stripe fill color in `0xAARRGGBB`.
+    pub alt_filled_color_argb: u32
+    /// Whether to draw formatted text inside the bar.
+    pub show_text: bool
+    /// Number format for `current`.
+    pub number_format: NumberFormat
+    /// Render as entity heart bar.
+    pub life_bar: bool
+    /// Render as entity armor bar.
+    pub armor_bar: bool
+    /// Text alignment inside the bar.
+    pub alignment: ElementAlignment
+    /// Text placed before the formatted number.
+    pub prefix: str
+    /// Text placed after the formatted number.
+    pub suffix: str
+}
+
+/// Returns the default upstream `ProgressStyle` (`100x12`).
+pub fn progress_style_default() -> ProgressStyle {
+    ProgressStyle {
+        width: 100i32,
+        height: 12i32,
+        border_color_argb: 0xFFFF_FFFFu32,
+        background_color_argb: 0xFF00_0000u32,
+        filled_color_argb: 0xFFAA_AAAAu32,
+        alt_filled_color_argb: 0xFFAA_AAAAu32,
+        show_text: true,
+        number_format: .Full,
+        life_bar: false,
+        armor_bar: false,
+        alignment: .TopLeft,
+        prefix: "",
+        suffix: "",
+    }
+}
+
+/// Clones a `ProgressStyle`.
+pub fn progress_style_clone(s: ProgressStyle) -> ProgressStyle {
+    ProgressStyle {
+        width: s.width,
+        height: s.height,
+        border_color_argb: s.border_color_argb,
+        background_color_argb: s.background_color_argb,
+        filled_color_argb: s.filled_color_argb,
+        alt_filled_color_argb: s.alt_filled_color_argb,
+        show_text: s.show_text,
+        number_format: s.number_format,
+        life_bar: s.life_bar,
+        armor_bar: s.armor_bar,
+        alignment: s.alignment,
+        prefix: s.prefix.clone(),
+        suffix: s.suffix.clone(),
+    }
+}
+
+/// Element kind tag inside a flat `ProbeInfo` arena.
+@derive(Copy, Eq)
+pub enum ElementKind {
+    /// Vertical container panel.
+    Vertical,
+    /// Horizontal container panel.
+    Horizontal,
+    /// Styled text run (supports `{=<code>=}` and `§` codes).
+    Text,
+    /// Item stack icon with optional compact count.
+    Item,
+    /// Item display-name label (styled with `NAME`).
+    ItemLabel,
+    /// Texture sub-rectangle icon (for example `icons.png`).
+    Icon,
+    /// Progress, life, or armor bar.
+    Progress,
+    /// Fluid or chemical tank bar.
+    Tank,
+    /// Standalone fluid swatch/sprite.
+    Fluid,
+    /// 3D entity preview slot (rendered when `Ui.entity` is available).
+    Entity,
+    /// Empty spacing rectangle.
+    Padding,
+}
+
+/// Converts an `ElementKind` to its wire byte (`0..=10`).
+pub fn element_kind_to_u8(k: ElementKind) -> u8 {
+    match k {
+        .Vertical => 0u8,
+        .Horizontal => 1u8,
+        .Text => 2u8,
+        .Item => 3u8,
+        .ItemLabel => 4u8,
+        .Icon => 5u8,
+        .Progress => 6u8,
+        .Tank => 7u8,
+        .Fluid => 8u8,
+        .Entity => 9u8,
+        .Padding => 10u8,
+    }
+}
+
+/// Decodes an `ElementKind` from its wire byte (`0..=10`).
+pub fn element_kind_from_u8(v: u8) -> Option<ElementKind> {
+    match v {
+        0u8 => .Some(.Vertical),
+        1u8 => .Some(.Horizontal),
+        2u8 => .Some(.Text),
+        3u8 => .Some(.Item),
+        4u8 => .Some(.ItemLabel),
+        5u8 => .Some(.Icon),
+        6u8 => .Some(.Progress),
+        7u8 => .Some(.Tank),
+        8u8 => .Some(.Fluid),
+        9u8 => .Some(.Entity),
+        10u8 => .Some(.Padding),
+        _ => .None,
+    }
+}
+
+/// One node in a flat, arena-indexed `ProbeInfo` tree (no recursive enums).
+pub struct ProbeNode {
+    /// Element discriminator.
+    pub kind: ElementKind
+    /// Parent node index, or `NODE_NONE` for the root (index `0`).
+    pub parent: u32
+    /// First child index for panels, or `NODE_NONE`.
+    pub first_child: u32
+    /// Last child index for panels, or `NODE_NONE`.
+    pub last_child: u32
+    /// Next sibling index, or `NODE_NONE`.
+    pub next_sibling: u32
+    /// Layout style (used by `Vertical` and `Horizontal`).
+    pub layout: LayoutStyle
+    /// Primary string (`Text` content, `Item`/`Fluid`/`Entity` ID, `Icon` asset path).
+    pub text: str
+    /// Secondary string (`ItemLabel` fallback, `Progress` prefix, `Tank` prefix).
+    pub prefix: str
+    /// Tertiary string (`Progress`/`Tank` suffix).
+    pub suffix: str
+    /// Canonical `xxh64` key (item hash, sprite key, fluid hash, or entity type hash).
+    pub key_hash: u64
+    /// Secondary 64-bit ID (live `ai.EntityId.bits` for `Entity`, or `meta_id` for `Item`).
+    pub aux_id: u64
+    /// Current value (`Progress`/`Tank` current, or `Item` stack count).
+    pub current: i64
+    /// Maximum value (`Progress`/`Tank` capacity).
+    pub max_val: i64
+    /// Width in GUI px (`Item`, `Icon`, `Progress`, `Tank`, `Fluid`, `Entity`, `Padding`).
+    pub width: i32
+    /// Height in GUI px.
+    pub height: i32
+    /// Icon source U in texels.
+    pub src_u: i32
+    /// Icon source V in texels.
+    pub src_v: i32
+    /// Icon source width in texels.
+    pub src_w: i32
+    /// Icon source height in texels.
+    pub src_h: i32
+    /// Border or tint color in `0xAARRGGBB`.
+    pub color0_argb: u32
+    /// Background color in `0xAARRGGBB`.
+    pub color1_argb: u32
+    /// Primary fill color in `0xAARRGGBB`.
+    pub color2_argb: u32
+    /// Alternate fill color in `0xAARRGGBB`.
+    pub color3_argb: u32
+    /// Packed flags (`bit 0`: show_text, `bit 1`: life_bar, `bit 2`: armor_bar).
+    pub flags: u8
+    /// Number format for `Progress`/`Tank`.
+    pub num_fmt: NumberFormat
+    /// Alignment for `Progress`/`Tank` text.
+    pub align: ElementAlignment
+    /// Scale factor for `Entity` preview.
+    pub scale: f32
+}
+
+/// `ProbeNode.flags` bit: draw text inside progress/tank bar.
+pub const NODE_FLAG_SHOW_TEXT: u8 = 1u8 << 0u8
+/// `ProbeNode.flags` bit: render progress bar as heart icons.
+pub const NODE_FLAG_LIFE_BAR: u8 = 1u8 << 1u8
+/// `ProbeNode.flags` bit: render progress bar as armor icons.
+pub const NODE_FLAG_ARMOR_BAR: u8 = 1u8 << 2u8
+
+/// Constructs a zeroed `ProbeNode` of `kind`.
+pub fn probe_node_new(kind: ElementKind) -> ProbeNode {
+    ProbeNode {
+        kind,
+        parent: NODE_NONE,
+        first_child: NODE_NONE,
+        last_child: NODE_NONE,
+        next_sibling: NODE_NONE,
+        layout: layout_style_default(),
+        text: "",
+        prefix: "",
+        suffix: "",
+        key_hash: 0u64,
+        aux_id: 0u64,
+        current: 0i64,
+        max_val: 0i64,
+        width: 0i32,
+        height: 0i32,
+        src_u: 0i32,
+        src_v: 0i32,
+        src_w: 0i32,
+        src_h: 0i32,
+        color0_argb: 0u32,
+        color1_argb: 0u32,
+        color2_argb: 0u32,
+        color3_argb: 0u32,
+        flags: 0u8,
+        num_fmt: .Full,
+        align: .TopLeft,
+        scale: 1.0f32,
+    }
+}
+
+/// Clones a `ProbeNode`.
+pub fn probe_node_clone(n: ProbeNode) -> ProbeNode {
+    ProbeNode {
+        kind: n.kind,
+        parent: n.parent,
+        first_child: n.first_child,
+        last_child: n.last_child,
+        next_sibling: n.next_sibling,
+        layout: n.layout,
+        text: n.text.clone(),
+        prefix: n.prefix.clone(),
+        suffix: n.suffix.clone(),
+        key_hash: n.key_hash,
+        aux_id: n.aux_id,
+        current: n.current,
+        max_val: n.max_val,
+        width: n.width,
+        height: n.height,
+        src_u: n.src_u,
+        src_v: n.src_v,
+        src_w: n.src_w,
+        src_h: n.src_h,
+        color0_argb: n.color0_argb,
+        color1_argb: n.color1_argb,
+        color2_argb: n.color2_argb,
+        color3_argb: n.color3_argb,
+        flags: n.flags,
+        num_fmt: n.num_fmt,
+        align: n.align,
+        scale: n.scale,
+    }
+}
+
+/// Flat, bounded element tree representing a complete probe tooltip.
+/// Node `0` is always the root `Vertical` panel.
+pub struct ProbeInfo {
+    /// Arena of all nodes; index `0` is the root `Vertical` panel.
+    pub nodes: Vec<ProbeNode>
+}
+
+/// Creates an empty `ProbeInfo` with root `Vertical` panel at index `0`.
+pub fn ProbeInfo.new() -> ProbeInfo {
+    let nodes: Vec<ProbeNode> = Vec.with_capacity<ProbeNode>(16u64)
+    let root: ProbeNode = probe_node_new(.Vertical)
+    root.layout.spacing = VERTICAL_DEFAULT_SPACING
+    nodes.push(move root)
+    ProbeInfo { nodes: move nodes }
+}
+
+/// Clones a `ProbeInfo` tree.
+pub fn probe_info_clone(info: ProbeInfo) -> ProbeInfo {
+    let out: Vec<ProbeNode> = Vec.with_capacity<ProbeNode>(info.nodes.len())
+    let i: u64 = 0u64
+    while i < info.nodes.len() {
+        out.push(probe_node_clone(info.nodes[i]))
+        i += 1u64
+    }
+    ProbeInfo { nodes: move out }
+}
+
+/// Returns `true` when the root panel has no children.
+pub fn probe_info_is_empty(info: ProbeInfo) -> bool {
+    info.nodes.len() == 0u64 || info.nodes[0u64].first_child == NODE_NONE
+}
+
+priv fn node_depth(info: ProbeInfo, idx: u32) -> u32 {
+    let d: u32 = 0u32
+    let cur: u32 = idx
+    while cur != NODE_NONE && cur.to_u64() < info.nodes.len() && d <= MAX_PROBE_DEPTH {
+        let p: u32 = info.nodes[cur.to_u64()].parent
+        if p == NODE_NONE {
+            return d
+        }
+        cur = p
+        d += 1u32
+    }
+    d
+}
+
+/// Appends `node` as the last child of `parent`, returning its index or `NODE_NONE`
+/// when `parent` is invalid or `MAX_PROBE_ELEMENTS` / `MAX_PROBE_DEPTH` is reached.
+pub fn probe_push_child(mut info: ProbeInfo, parent: u32, move node: ProbeNode) -> u32 {
+    if parent == NODE_NONE || parent.to_u64() >= info.nodes.len() {
+        return NODE_NONE
+    }
+    if info.nodes.len() >= MAX_PROBE_ELEMENTS {
+        return NODE_NONE
+    }
+    let pk: ElementKind = info.nodes[parent.to_u64()].kind
+    if pk != .Vertical && pk != .Horizontal {
+        return NODE_NONE
+    }
+    if node_depth(info, parent) + 1u32 > MAX_PROBE_DEPTH {
+        return NODE_NONE
+    }
+    let idx: u32 = info.nodes.len().to_u32()
+    let n: ProbeNode = move node
+    n.parent = parent
+    n.first_child = NODE_NONE
+    n.last_child = NODE_NONE
+    n.next_sibling = NODE_NONE
+    info.nodes.push(move n)
+    let pu: u64 = parent.to_u64()
+    let prev_last: u32 = info.nodes[pu].last_child
+    if prev_last == NODE_NONE {
+        info.nodes[pu].first_child = idx
+        info.nodes[pu].last_child = idx
+    } else {
+        info.nodes[prev_last.to_u64()].next_sibling = idx
+        info.nodes[pu].last_child = idx
+    }
+    idx
+}
+
+/// Adds a `Horizontal` child panel under `parent` and returns its node index.
+pub fn probe_add_horizontal(mut info: ProbeInfo, parent: u32, style: LayoutStyle) -> u32 {
+    let n: ProbeNode = probe_node_new(.Horizontal)
+    let st: LayoutStyle = style
+    if st.spacing < 0i32 {
+        st.spacing = HORIZONTAL_DEFAULT_SPACING
+    }
+    n.layout = st
+    probe_push_child(mut info, parent, move n)
+}
+
+/// Adds a `Vertical` child panel under `parent` and returns its node index.
+pub fn probe_add_vertical(mut info: ProbeInfo, parent: u32, style: LayoutStyle) -> u32 {
+    let n: ProbeNode = probe_node_new(.Vertical)
+    let st: LayoutStyle = style
+    if st.spacing < 0i32 {
+        st.spacing = VERTICAL_DEFAULT_SPACING
+    }
+    n.layout = st
+    probe_push_child(mut info, parent, move n)
+}
+
+/// Adds a styled `Text` node under `parent`.
+pub fn probe_add_text(mut info: ProbeInfo, parent: u32, content: str) -> u32 {
+    let n: ProbeNode = probe_node_new(.Text)
+    n.text = clamp_utf8(content, MAX_ELEMENT_STR_BYTES)
+    probe_push_child(mut info, parent, move n)
+}
+
+/// Adds an `ItemLabel` node under `parent` (displayed with `TextStyleClass.Name`).
+pub fn probe_add_item_label(mut info: ProbeInfo, parent: u32, label: str) -> u32 {
+    let n: ProbeNode = probe_node_new(.ItemLabel)
+    n.text = clamp_utf8(label, MAX_ELEMENT_STR_BYTES)
+    probe_push_child(mut info, parent, move n)
+}
+
+/// Adds an `Item` icon node under `parent`.
+pub fn probe_add_item(
+    mut info: ProbeInfo,
+    parent: u32,
+    item_id: str,
+    item_hash: u64,
+    count: i64,
+    meta_id: u32,
+    width: i32,
+    height: i32,
+) -> u32 {
+    let n: ProbeNode = probe_node_new(.Item)
+    n.text = clamp_utf8(item_id, MAX_ELEMENT_STR_BYTES)
+    n.key_hash = if item_hash != 0u64 { item_hash } else if item_id.len() > 0u64 { std.hash.xxh64(item_id, 0u64) } else { 0u64 }
+    n.aux_id = meta_id.to_u64()
+    n.current = if count < 0i64 { 0i64 } else { count }
+    n.width = width
+    n.height = height
+    probe_push_child(mut info, parent, move n)
+}
+
+/// Adds an `Icon` sprite sub-rect node under `parent`.
+pub fn probe_add_icon(
+    mut info: ProbeInfo,
+    parent: u32,
+    sprite_path: str,
+    u: i32,
+    v: i32,
+    sw: i32,
+    sh: i32,
+    box_w: i32,
+    box_h: i32,
+    tint_argb: u32,
+) -> u32 {
+    let n: ProbeNode = probe_node_new(.Icon)
+    n.text = clamp_utf8(sprite_path, MAX_ELEMENT_STR_BYTES)
+    n.key_hash = std.hash.xxh64(sprite_path, 0u64)
+    n.src_u = u
+    n.src_v = v
+    n.src_w = sw
+    n.src_h = sh
+    n.width = box_w
+    n.height = box_h
+    n.color0_argb = tint_argb
+    probe_push_child(mut info, parent, move n)
+}
+
+/// Adds a `Progress` bar node under `parent`.
+pub fn probe_add_progress(mut info: ProbeInfo, parent: u32, current: i64, max_val: i64, style: ProgressStyle) -> u32 {
+    let n: ProbeNode = probe_node_new(.Progress)
+    n.current = current
+    n.max_val = max_val
+    n.width = style.width
+    n.height = style.height
+    n.color0_argb = style.border_color_argb
+    n.color1_argb = style.background_color_argb
+    n.color2_argb = style.filled_color_argb
+    n.color3_argb = style.alt_filled_color_argb
+    let fl: u8 = 0u8
+    if style.show_text { fl = fl | NODE_FLAG_SHOW_TEXT }
+    if style.life_bar { fl = fl | NODE_FLAG_LIFE_BAR }
+    if style.armor_bar { fl = fl | NODE_FLAG_ARMOR_BAR }
+    n.flags = fl
+    n.num_fmt = style.number_format
+    n.align = style.alignment
+    n.prefix = clamp_utf8(style.prefix, MAX_ELEMENT_STR_BYTES)
+    n.suffix = clamp_utf8(style.suffix, MAX_ELEMENT_STR_BYTES)
+    probe_push_child(mut info, parent, move n)
+}
+
+/// Adds a `Tank` bar node under `parent` for a fluid or chemical.
+pub fn probe_add_tank(
+    mut info: ProbeInfo,
+    parent: u32,
+    fluid_id: str,
+    fluid_hash: u64,
+    current: i64,
+    capacity: i64,
+    style: ProgressStyle,
+) -> u32 {
+    let n: ProbeNode = probe_node_new(.Tank)
+    n.text = clamp_utf8(fluid_id, MAX_ELEMENT_STR_BYTES)
+    n.key_hash = fluid_hash
+    n.current = current
+    n.max_val = capacity
+    n.width = style.width
+    n.height = style.height
+    n.color0_argb = style.border_color_argb
+    n.color1_argb = style.background_color_argb
+    n.color2_argb = style.filled_color_argb
+    n.color3_argb = style.alt_filled_color_argb
+    n.flags = if style.show_text { NODE_FLAG_SHOW_TEXT } else { 0u8 }
+    n.num_fmt = style.number_format
+    n.align = style.alignment
+    n.prefix = clamp_utf8(style.prefix, MAX_ELEMENT_STR_BYTES)
+    n.suffix = clamp_utf8(style.suffix, MAX_ELEMENT_STR_BYTES)
+    probe_push_child(mut info, parent, move n)
+}
+
+/// Adds a standalone `Fluid` icon node under `parent`.
+pub fn probe_add_fluid(
+    mut info: ProbeInfo,
+    parent: u32,
+    fluid_id: str,
+    fluid_hash: u64,
+    width: i32,
+    height: i32,
+    tint_argb: u32,
+) -> u32 {
+    let n: ProbeNode = probe_node_new(.Fluid)
+    n.text = clamp_utf8(fluid_id, MAX_ELEMENT_STR_BYTES)
+    n.key_hash = fluid_hash
+    n.width = width
+    n.height = height
+    n.color0_argb = tint_argb
+    probe_push_child(mut info, parent, move n)
+}
+
+/// Adds an `Entity` preview slot node under `parent`.
+pub fn probe_add_entity(
+    mut info: ProbeInfo,
+    parent: u32,
+    entity_type_id: str,
+    type_hash: u64,
+    entity_id_bits: u64,
+    width: i32,
+    height: i32,
+    scale: f32,
+) -> u32 {
+    let n: ProbeNode = probe_node_new(.Entity)
+    n.text = clamp_utf8(entity_type_id, MAX_ELEMENT_STR_BYTES)
+    n.key_hash = type_hash
+    n.aux_id = entity_id_bits
+    n.width = width
+    n.height = height
+    n.scale = if std.f32.is_finite(scale) && scale > 0.0f32 { scale } else { 1.0f32 }
+    probe_push_child(mut info, parent, move n)
+}
+
+/// Adds an empty `Padding` node under `parent`.
+pub fn probe_add_padding(mut info: ProbeInfo, parent: u32, width: i32, height: i32) -> u32 {
+    let n: ProbeNode = probe_node_new(.Padding)
+    n.width = if width < 0i32 { 0i32 } else { width }
+    n.height = if height < 0i32 { 0i32 } else { height }
+    probe_push_child(mut info, parent, move n)
+}
+
+// ---------------------------------------------------------------------------
+// Color, formatting, and text-style utilities
+// ---------------------------------------------------------------------------
+
+/// Converts an upstream `0xAARRGGBB` color to Marrow's `0xRRGGBBAA`.
+@budget(max_heap_allocs: 0)
+pub fn argb_to_rgba(argb: u32) -> u32 {
+    let a: u32 = (argb >> 24u32) & 0xFFu32
+    let rgb: u32 = argb & 0x00FF_FFFFu32
+    (rgb << 8u32) | a
+}
+
+/// Parses an unsigned hexadecimal `0xAARRGGBB` string (with optional `0x` or `#`).
+/// Returns `0` on invalid input, matching upstream `Config.parseColor`.
+pub fn parse_hex_argb(raw: str) -> u32 {
+    let t: str = raw.trim()
+    let b: [u8] = t
+    let i: u64 = 0u64
+    if b.len() >= 2u64 && b[0u64] == '0' && (b[1u64] == 'x' || b[1u64] == 'X') {
+        i = 2u64
+    } else if b.len() >= 1u64 && b[0u64] == '#' {
+        i = 1u64
+    }
+    if i >= b.len() || b.len() - i > 8u64 {
+        return 0u32
+    }
+    let acc: u32 = 0u32
+    while i < b.len() {
+        let c: u8 = b[i]
+        let d: u32 = if c >= '0' && c <= '9' {
+            (c - '0').to_u32()
+        } else if c >= 'a' && c <= 'f' {
+            (c - 'a').to_u32() + 10u32
+        } else if c >= 'A' && c <= 'F' {
+            (c - 'A').to_u32() + 10u32
+        } else {
+            return 0u32
+        }
+        acc = (acc << 4u32) | d
+        i += 1u64
+    }
+    acc
+}
+
+/// Formats `argb` as lowercase hex without leading zeros (matching `Integer.toHexString`).
+pub fn format_hex_argb(argb: u32) -> str {
+    if argb == 0u32 {
+        return "0"
+    }
+    let digits: [u8] = "0123456789abcdef"
+    let buf: [u8; 8] = [0u8; 8]
+    let v: u32 = argb
+    let n: u64 = 0u64
+    while v > 0u32 && n < 8u64 {
+        buf[n] = digits[(v & 0xFu32).to_u64()]
+        v = v >> 4u32
+        n += 1u64
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = n
+    while i > 0u64 {
+        i -= 1u64
+        out.push_byte(buf[i])
+    }
+    bytes_to_str_safe(out)
+}
+
+/// Darkens an `0xAARRGGBB` color by `0.7` per channel (preserving alpha), matching `java.awt.Color.darker`.
+@budget(max_heap_allocs: 0)
+pub fn darken_argb(argb: u32) -> u32 {
+    let a: u32 = argb & 0xFF00_0000u32
+    let r: u32 = (((argb >> 16u32) & 0xFFu32) * 7u32) / 10u32
+    let g: u32 = (((argb >> 8u32) & 0xFFu32) * 7u32) / 10u32
+    let b: u32 = ((argb & 0xFFu32) * 7u32) / 10u32
+    a | (r << 16u32) | (g << 8u32) | b
+}
+
+priv fn push_i64_commas(mut out: std.bytes.Bytes, val: i64) {
+    let neg: bool = val < 0i64
+    let mag: u64 = if val == std.i64.MIN {
+        9223372036854775808u64
+    } else if neg {
+        (0i64 - val).to_u64()
+    } else {
+        val.to_u64()
+    }
+    if neg {
+        out.push_byte('-')
+    }
+    if mag == 0u64 {
+        out.push_byte('0')
+        return
+    }
+    let rev: [u8; 32] = [0u8; 32]
+    let n: u64 = 0u64
+    let grp: u64 = 0u64
+    let cur: u64 = mag
+    while cur > 0u64 && n < 32u64 {
+        if grp == 3u64 {
+            rev[n] = ','
+            n += 1u64
+            grp = 0u64
+        }
+        rev[n] = '0' + (cur % 10u64).to_u8()
+        n += 1u64
+        grp += 1u64
+        cur = cur / 10u64
+    }
+    let i: u64 = n
+    while i > 0u64 {
+        i -= 1u64
+        out.push_byte(rev[i])
+    }
+}
+
+priv fn push_one_decimal(mut out: std.bytes.Bytes, mag: u64, div: u64) {
+    // Round mag / div to 1 decimal place without floating-point drift or overflow.
+    let whole: u64 = mag / div
+    let rem: u64 = mag % div
+    let tenth_div: u64 = div / 10u64
+    let tenths: u64 = if tenth_div > 0u64 {
+        let q: u64 = rem / tenth_div
+        let r: u64 = rem % tenth_div
+        if r >= (tenth_div / 2u64) { q + 1u64 } else { q }
+    } else {
+        0u64
+    }
+    if tenths >= 10u64 {
+        whole += 1u64
+        tenths = 0u64
+    }
+    out.push_u64(whole)
+    out.push_byte('.')
+    out.push_byte('0' + tenths.to_u8())
+}
+
+/// Formats `val` using `fmt` and `suffix`, matching upstream `ElementProgress.format`
+/// (including stripping a leading `'m'` from suffixes like `"mB"` at `>= 1000`).
+pub fn format_number(val: i64, fmt: NumberFormat, suffix: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(32u64 + suffix.len())
+    match fmt {
+        .Full => {
+            if val < 0i64 {
+                out.push_i64(val)
+            } else {
+                out.push_u64(val.to_u64())
+            }
+            out.push_str(suffix)
+        },
+        .Commas => {
+            push_i64_commas(mut out, val)
+            out.push_str(suffix)
+        },
+        .None => {
+            out.push_str(suffix)
+        },
+        .Compact => {
+            if val < 1000i64 {
+                out.push_i64(val)
+                out.push_byte(' ')
+                out.push_str(suffix)
+            } else {
+                let mag: u64 = val.to_u64()
+                let prefixes: [u8] = "kMGTPE"
+                let exp: u64 = 0u64
+                let div: u64 = 1u64
+                while exp < 6u64 && mag / div >= 1000u64 {
+                    div = div * 1000u64
+                    exp += 1u64
+                }
+                let sb: [u8] = suffix
+                if sb.len() > 0u64 && sb[0u64] == 'm' {
+                    let rest: [u8] = sb[1u64..sb.len()]
+                    push_one_decimal(mut out, mag, div)
+                    if exp >= 2u64 {
+                        out.push_byte(' ')
+                        out.push_byte(prefixes[exp - 2u64])
+                    }
+                    out.push_bytes(rest)
+                } else {
+                    push_one_decimal(mut out, mag, div)
+                    out.push_byte(' ')
+                    out.push_byte(prefixes[exp - 1u64])
+                    out.push_str(suffix)
+                }
+            }
+        },
+    }
+    bytes_to_str_safe(out)
+}
+
+/// Formats an item stack count matching upstream `ElementItemStackRender`
+/// (`""` for `<= 1`, exact `< 100000`, then `k` / `m` / `g`).
+pub fn format_item_count(count: i64) -> str {
+    if count <= 1i64 {
+        return ""
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16u64)
+    if count < 100_000i64 {
+        out.push_i64(count)
+    } else if count < 1_000_000i64 {
+        out.push_i64(count / 1000i64)
+        out.push_byte('k')
+    } else if count < 1_000_000_000i64 {
+        out.push_i64(count / 1_000_000i64)
+        out.push_byte('m')
+    } else {
+        out.push_i64(count / 1_000_000_000i64)
+        out.push_byte('g')
+    }
+    bytes_to_str_safe(out)
+}
+
+/// Formats a potion duration in ticks as `m:ss` (or `**:**` for infinite / `32767`).
+pub fn format_potion_duration(ticks: i32) -> str {
+    if ticks < 0i32 || ticks == 32767i32 {
+        return "**:**"
+    }
+    let secs: i32 = ticks / 20i32
+    let mins: i32 = secs / 60i32
+    let rem: i32 = secs % 60i32
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(12u64)
+    out.push_i64(mins.to_i64())
+    out.push_byte(':')
+    if rem < 10i32 {
+        out.push_byte('0')
+    }
+    out.push_i64(rem.to_i64())
+    bytes_to_str_safe(out)
+}
+
+/// Formats a finite `f64` with up to 2 decimal places (matching `DecimalFormat("##.##")`).
+pub fn format_two_decimals(v: f64) -> str {
+    if !std.f64.is_finite(v) {
+        return "0"
+    }
+    let neg: bool = v < 0.0f64
+    let av: f64 = if neg { 0.0f64 - v } else { v }
+    let scaled: f64 = std.f64.floor(av * 100.0f64 + 0.5f64)
+    if scaled > 1.0e15f64 {
+        return "0"
+    }
+    let total: u64 = scaled.to_u64()
+    let whole: u64 = total / 100u64
+    let frac: u64 = total % 100u64
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(20u64)
+    if neg && total > 0u64 {
+        out.push_byte('-')
+    }
+    out.push_u64(whole)
+    if frac > 0u64 {
+        out.push_byte('.')
+        out.push_byte('0' + (frac / 10u64).to_u8())
+        let ones: u64 = frac % 10u64
+        if ones > 0u64 {
+            out.push_byte('0' + ones.to_u8())
+        }
+    }
+    bytes_to_str_safe(out)
+}
+
+priv fn push_section_code(mut out: std.bytes.Bytes, code: u8) {
+    out.push_byte(0xC2u8)
+    out.push_byte(0xA7u8)
+    out.push_byte(code)
+}
+
+priv fn match_chat_format_code(norm: [u8]) -> u8 {
+    if std.bytes.eq(norm, "BLACK") { '0' }
+    else if std.bytes.eq(norm, "DARKBLUE") { '1' }
+    else if std.bytes.eq(norm, "DARKGREEN") { '2' }
+    else if std.bytes.eq(norm, "DARKAQUA") { '3' }
+    else if std.bytes.eq(norm, "DARKRED") { '4' }
+    else if std.bytes.eq(norm, "DARKPURPLE") { '5' }
+    else if std.bytes.eq(norm, "GOLD") { '6' }
+    else if std.bytes.eq(norm, "GRAY") { '7' }
+    else if std.bytes.eq(norm, "DARKGRAY") { '8' }
+    else if std.bytes.eq(norm, "BLUE") { '9' }
+    else if std.bytes.eq(norm, "GREEN") { 'a' }
+    else if std.bytes.eq(norm, "AQUA") { 'b' }
+    else if std.bytes.eq(norm, "RED") { 'c' }
+    else if std.bytes.eq(norm, "LIGHTPURPLE") { 'd' }
+    else if std.bytes.eq(norm, "YELLOW") { 'e' }
+    else if std.bytes.eq(norm, "WHITE") { 'f' }
+    else if std.bytes.eq(norm, "OBFUSCATED") { 'k' }
+    else if std.bytes.eq(norm, "BOLD") { 'l' }
+    else if std.bytes.eq(norm, "STRIKETHROUGH") { 'm' }
+    else if std.bytes.eq(norm, "UNDERLINE") { 'n' }
+    else if std.bytes.eq(norm, "ITALIC") { 'o' }
+    else if std.bytes.eq(norm, "RESET") { 'r' }
+    else { 0u8 }
+}
+
+/// Converts a comma-separated upstream style string (for example `"blue,italic"`)
+/// into Minecraft `§` formatting codes, or returns `"context"` for `"context"`.
+pub fn style_spec_to_legacy(spec: str) -> str {
+    let trimmed: str = spec.trim()
+    if trimmed == "context" {
+        return "context"
+    }
+    let raw: [u8] = trimmed
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16u64)
+    let norm: [u8; 24] = [0u8; 24]
+    let nlen: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= raw.len() {
+        let is_end: bool = i == raw.len() || raw[i] == ','
+        if is_end {
+            if nlen > 0u64 {
+                let code: u8 = match_chat_format_code(norm[0u64..nlen])
+                if code != 0u8 {
+                    push_section_code(mut out, code)
+                }
+                nlen = 0u64
+            }
+        } else {
+            let c: u8 = raw[i]
+            if c >= 'a' && c <= 'z' {
+                if nlen < 24u64 {
+                    norm[nlen] = c - 32u8
+                    nlen += 1u64
+                }
+            } else if c >= 'A' && c <= 'Z' {
+                if nlen < 24u64 {
+                    norm[nlen] = c
+                    nlen += 1u64
+                }
+            }
+        }
+        i += 1u64
+    }
+    bytes_to_str_safe(out)
+}
+
+/// Expands `{=<code>=}` tokens in `input` using the 11 configured style strings,
+/// supporting `"context"` inheritance and resetting prior modifiers before each token.
+pub fn expand_text_styles(input: str, styles: [str]) -> str {
+    let raw: [u8] = input
+    if !input.contains("{=") {
+        return input.clone()
+    }
+    // First pass: find the first non-"context" style class to serve as context.
+    let ctx_legacy: str = ""
+    let has_ctx: bool = false
+    let i: u64 = 0u64
+    while i + 4u64 < raw.len() {
+        if raw[i] == '{' && raw[i + 1u64] == '=' && raw[i + 3u64] == '=' && raw[i + 4u64] == '}' {
+            if text_style_from_code(raw[i + 2u64]) is .Some(cls) {
+                let idx: u64 = text_style_index(cls)
+                let spec: str = if idx < styles.len() { styles[idx].clone() } else { text_style_default(cls) }
+                let leg: str = style_spec_to_legacy(spec)
+                if leg != "context" && !has_ctx {
+                    ctx_legacy = move leg
+                    has_ctx = true
+                }
+                i += 5u64
+                continue
+            }
+        }
+        i += 1u64
+    }
+    // Second pass: replace tokens with `§r` + legacy codes so prior bold/italic/underline do not bleed.
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len() + 16u64)
+    let j: u64 = 0u64
+    let emitted_any: bool = false
+    while j < raw.len() {
+        if j + 4u64 < raw.len() && raw[j] == '{' && raw[j + 1u64] == '=' && raw[j + 3u64] == '=' && raw[j + 4u64] == '}' {
+            if text_style_from_code(raw[j + 2u64]) is .Some(cls) {
+                let idx: u64 = text_style_index(cls)
+                let spec: str = if idx < styles.len() { styles[idx].clone() } else { text_style_default(cls) }
+                let leg: str = style_spec_to_legacy(spec)
+                if emitted_any {
+                    push_section_code(mut out, 'r')
+                }
+                if leg == "context" {
+                    if has_ctx {
+                        out.push_str(ctx_legacy)
+                    }
+                } else {
+                    out.push_str(leg)
+                }
+                emitted_any = true
+                j += 5u64
+                continue
+            }
+        }
+        out.push_byte(raw[j])
+        j += 1u64
+    }
+    bytes_to_str_safe(out)
+}
+
+/// Capitalizes the first ASCII byte of `s` (matching upstream `StringUtils.capitalize`).
+pub fn capitalize_ascii(s: str) -> str {
+    let raw: [u8] = s
+    if raw.len() == 0u64 {
+        return ""
+    }
+    let c0: u8 = raw[0u64]
+    if c0 < 'a' || c0 > 'z' {
+        return s.clone()
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len())
+    out.push_byte(c0 - 32u8)
+    if raw.len() > 1u64 {
+        out.push_bytes(raw[1u64..raw.len()])
+    }
+    bytes_to_str_safe(out)
+}

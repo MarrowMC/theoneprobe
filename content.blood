@@ -1,0 +1,259 @@
+namespace theoneprobe
+
+// Declarative MCNT content registration (creative tab, 6 items, 2 keybinds)
+// and canonical probe-item / tag / network-channel helpers.
+
+/// Creative tab path (`theoneprobe:probe`).
+pub const TAB_PROBE_PATH: str = "probe"
+/// Vanilla player inventory slot index for the helmet (`EquipmentSlot.HEAD`).
+pub const SLOT_HEAD: u16 = 39u16
+/// Vanilla player inventory slot index for the offhand (`Inventory.SLOT_OFFHAND`).
+pub const SLOT_OFFHAND: u16 = 40u16
+/// Number of non-equipment player inventory slots (`0..35`).
+pub const MAIN_INV_SLOTS: u16 = 36u16
+
+/// Asset path for the 32x32 harvestability checkmark/cross icon sheet.
+pub const ICONS_SPRITE_PATH: str = "theoneprobe:textures/gui/icons.png"
+
+/// Returns `xxh64("theoneprobe:probe", 0)`.
+@budget(max_heap_allocs: 0)
+pub fn hash_probe() -> u64 { std.hash.xxh64("theoneprobe:probe", 0u64) }
+
+/// Returns `xxh64("theoneprobe:creativeprobe", 0)`.
+@budget(max_heap_allocs: 0)
+pub fn hash_creative_probe() -> u64 { std.hash.xxh64("theoneprobe:creativeprobe", 0u64) }
+
+/// Returns `xxh64("theoneprobe:probenote", 0)`.
+@budget(max_heap_allocs: 0)
+pub fn hash_probe_note() -> u64 { std.hash.xxh64("theoneprobe:probenote", 0u64) }
+
+/// Returns `xxh64("theoneprobe:iron_helmet_probe", 0)`.
+@budget(max_heap_allocs: 0)
+pub fn hash_iron_helmet_probe() -> u64 { std.hash.xxh64("theoneprobe:iron_helmet_probe", 0u64) }
+
+/// Returns `xxh64("theoneprobe:gold_helmet_probe", 0)`.
+@budget(max_heap_allocs: 0)
+pub fn hash_gold_helmet_probe() -> u64 { std.hash.xxh64("theoneprobe:gold_helmet_probe", 0u64) }
+
+/// Returns `xxh64("theoneprobe:diamond_helmet_probe", 0)`.
+@budget(max_heap_allocs: 0)
+pub fn hash_diamond_helmet_probe() -> u64 { std.hash.xxh64("theoneprobe:diamond_helmet_probe", 0u64) }
+
+/// Returns `xxh64("theoneprobe:hasprobe", 0)`.
+@budget(max_heap_allocs: 0)
+pub fn hash_tag_hasprobe() -> u64 { std.hash.xxh64("theoneprobe:hasprobe", 0u64) }
+
+/// Returns `xxh64("theoneprobe:hasprobe_hand", 0)`.
+@budget(max_heap_allocs: 0)
+pub fn hash_tag_hasprobe_hand() -> u64 { std.hash.xxh64("theoneprobe:hasprobe_hand", 0u64) }
+
+/// Returns `xxh64("minecraft:head_armor", 0)`.
+@budget(max_heap_allocs: 0)
+pub fn hash_tag_head_armor() -> u64 { std.hash.xxh64("minecraft:head_armor", 0u64) }
+
+/// Returns `xxh64("theoneprobe:toggle_visible", 0)` keybind hash.
+@budget(max_heap_allocs: 0)
+pub fn hash_key_toggle_visible() -> u64 { std.hash.xxh64("theoneprobe:toggle_visible", 0u64) }
+
+/// Returns `xxh64("theoneprobe:toggle_liquids", 0)` keybind hash.
+@budget(max_heap_allocs: 0)
+pub fn hash_key_toggle_liquids() -> u64 { std.hash.xxh64("theoneprobe:toggle_liquids", 0u64) }
+
+/// Returns the canonical `Net` channel hash for C2S and S2C probe packets.
+@budget(max_heap_allocs: 0)
+pub fn net_channel_c2s() -> u64 { std.hash.xxh64("theoneprobe:c2s", 0u64) }
+
+/// Returns the canonical `Net` channel hash for S2C probe packets.
+@budget(max_heap_allocs: 0)
+pub fn net_channel_s2c() -> u64 { std.hash.xxh64("theoneprobe:s2c", 0u64) }
+
+/// Returns the world save-blob key for `playergotnote` UUID persistence.
+@budget(max_heap_allocs: 0)
+pub fn save_key_got_note() -> u64 { std.hash.xxh64("theoneprobe:playergotnote", 0u64) }
+
+priv fn plain_item_def(max_stack: u16) -> content.ItemDef {
+    content.ItemDef {
+        id_hash: 0u64,
+        name_off: 0u32,
+        name_len: 0u32,
+        max_stack,
+        durability: 0u32,
+        rarity: content.RARITY_COMMON,
+        category: content.ITEM_PLAIN,
+        attack_dmg: 0.0f32,
+        attack_speed: 0.0f32,
+        mining_speed: 0.0f32,
+        harvest_tier: 0u8,
+        enchantability: 0u16,
+        armor_slot: content.ARMOR_NONE,
+        armor_pts: 0.0f32,
+        toughness: 0.0f32,
+        knockback_res: 0.0f32,
+        energy_cap: 0u64,
+        nutrition: 0u16,
+        saturation: 0.0f32,
+        flags: 0u32,
+        block_id: 0u32,
+        model_id: 0u32,
+        tab_id: content.CREATIVE_TAB_UNASSIGNED,
+    }
+}
+
+priv fn helmet_item_def(durability: u32, armor_pts: f32, toughness: f32, enchantability: u16) -> content.ItemDef {
+    let d: content.ItemDef = plain_item_def(1u16)
+    d.category = content.ITEM_ARMOR
+    d.armor_slot = content.ARMOR_HEAD
+    d.durability = durability
+    d.armor_pts = armor_pts
+    d.toughness = toughness
+    d.enchantability = enchantability
+    d
+}
+
+priv fn unbound_ingame_keybind() -> content.KeybindDef {
+    content.KeybindDef {
+        id_hash: 0u64,
+        name_off: 0u32,
+        name_len: 0u32,
+        category_off: 0u32,
+        category_len: 0u32,
+        default_key: 0u16,
+        mod_mask: 0u16,
+        context: content.KEYCTX_INGAME,
+    }
+}
+
+/// Registers The One Probe's creative tab, 6 items, and 2 keybinds into `pack`.
+/// Harvested automatically by `marrow fuse --compile`.
+pub fn register_content(mut pack: content.ContentPackBuilder) {
+    let tab: content.CreativeTabDef = content.CreativeTabDef {
+        id_hash: 0u64,
+        name_off: 0u32,
+        name_len: 0u32,
+        title_off: 0u32,
+        title_len: 0u32,
+        icon_item_id: content.CREATIVE_TAB_ICON_NONE,
+        sort_order: 0u16,
+        flags: 0u16,
+    }
+    pack.add_creative_tab_with_icon(
+        MOD_ID,
+        TAB_PROBE_PATH,
+        "itemGroup.theoneprobe.probe",
+        tab,
+        MOD_ID,
+        "probe",
+    )
+
+    // Exact upstream 26.4_neo-17.0.1 registered items (probe_goggles is disabled upstream).
+    pack.add_item_in_tab(MOD_ID, "creativeprobe", plain_item_def(1u16), MOD_ID, TAB_PROBE_PATH)
+    pack.add_item_in_tab(MOD_ID, "probe", plain_item_def(1u16), MOD_ID, TAB_PROBE_PATH)
+    // ArmorMaterials.DIAMOND helmet: 33 * 11 = 363 dur, 3 def, 2.0 toughness, 10 ench.
+    pack.add_item_in_tab(MOD_ID, "diamond_helmet_probe", helmet_item_def(363u32, 3.0f32, 2.0f32, 10u16), MOD_ID, TAB_PROBE_PATH)
+    // ArmorMaterials.GOLD helmet: 7 * 11 = 77 dur, 2 def, 0.0 toughness, 25 ench.
+    pack.add_item_in_tab(MOD_ID, "gold_helmet_probe", helmet_item_def(77u32, 2.0f32, 0.0f32, 25u16), MOD_ID, TAB_PROBE_PATH)
+    // ArmorMaterials.IRON helmet: 15 * 11 = 165 dur, 2 def, 0.0 toughness, 9 ench.
+    pack.add_item_in_tab(MOD_ID, "iron_helmet_probe", helmet_item_def(165u32, 2.0f32, 0.0f32, 9u16), MOD_ID, TAB_PROBE_PATH)
+    pack.add_item_in_tab(MOD_ID, "probenote", plain_item_def(1u16), MOD_ID, TAB_PROBE_PATH)
+
+    // Keybinds (default unbound, IN_GAME context; host Controls wiring tracked by GAP-TOP-09).
+    pack.add_keybind(MOD_ID, "toggle_visible", "key.category.theoneprobe.keys", unbound_ingame_keybind())
+    pack.add_keybind(MOD_ID, "toggle_liquids", "key.category.theoneprobe.keys", unbound_ingame_keybind())
+}
+
+/// Returns `true` when `stack` is one of the 3 built-in probe helmets.
+@budget(max_heap_allocs: 0)
+pub fn is_builtin_probe_helmet_hash(h: u64) -> bool {
+    h == hash_iron_helmet_probe() || h == hash_gold_helmet_probe() || h == hash_diamond_helmet_probe()
+}
+
+/// Returns `true` when `stack` is empty.
+@budget(max_heap_allocs: 0)
+pub fn stack_is_empty(st: marrow.StackHandle) -> bool {
+    st.amount <= 0i64 || resource.key_is_empty(st.key)
+}
+
+/// Resolves a `StackHandle` key to its canonical `xxh64` item hash (handles both raw
+/// `xxh64` keys from live `PlayerInvSync` and packed `ResourceKey`s).
+pub fn stack_item_hash(st: marrow.StackHandle) -> u64 {
+    if stack_is_empty(st) { 0u64 } else { st.key.bits }
+}
+
+/// Returns `true` when `st` is considered head equipment (built-in probe helmet or
+/// `#minecraft:head_armor`; arbitrary `DataComponents.EQUIPPABLE` awaits GAP-TOP-12).
+pub fn is_head_equipment(st: marrow.StackHandle) -> bool needs { marrow.Data } {
+    if stack_is_empty(st) {
+        return false
+    }
+    if is_builtin_probe_helmet_hash(st.key.bits) {
+        return true
+    }
+    marrow.Data.tag_has(hash_tag_head_armor(), st.key)
+}
+
+/// Returns `true` when `st` enables the probe while held in either hand, matching
+/// upstream `ModItems.isProbeInHand`.
+pub fn is_probe_in_hand(st: marrow.StackHandle) -> bool needs { marrow.Data } {
+    if stack_is_empty(st) {
+        return false
+    }
+    let h: u64 = st.key.bits
+    if h == hash_probe() || h == hash_creative_probe() {
+        return true
+    }
+    if marrow.Data.tag_has(hash_tag_hasprobe_hand(), st.key) {
+        return true
+    }
+    marrow.Data.tag_has(hash_tag_hasprobe(), st.key) && !is_head_equipment(st)
+}
+
+/// Returns `true` when `st` enables the probe while worn in the head slot.
+pub fn is_probe_helmet(st: marrow.StackHandle) -> bool needs { marrow.Data } {
+    if stack_is_empty(st) {
+        return false
+    }
+    if is_builtin_probe_helmet_hash(st.key.bits) {
+        return true
+    }
+    marrow.Data.tag_has(hash_tag_hasprobe(), st.key)
+}
+
+/// Reads `player_id`'s currently selected main-hand stack.
+pub fn player_main_hand(player_id: u32) -> marrow.StackHandle needs { marrow.WorldRead } {
+    let sel: u32 = marrow.WorldRead.player_selected_slot(player_id.to_u64())
+    if sel > marrow.PLAYER_MAX_HOTBAR_SLOT {
+        return marrow.stack_handle_empty()
+    }
+    marrow.WorldRead.player_slot_get(player_id, sel.to_u16())
+}
+
+/// Returns `true` when `player_id` holds `theoneprobe:creativeprobe` in either hand.
+pub fn has_creative_probe(player_id: u32) -> bool needs { marrow.WorldRead } {
+    let want: u64 = hash_creative_probe()
+    let mh: marrow.StackHandle = player_main_hand(player_id)
+    if !stack_is_empty(mh) && mh.key.bits == want {
+        return true
+    }
+    let oh: marrow.StackHandle = marrow.WorldRead.player_slot_get(player_id, SLOT_OFFHAND)
+    !stack_is_empty(oh) && oh.key.bits == want
+}
+
+/// Returns `true` when `player_id` holds `theoneprobe:probe` in their main hand.
+pub fn has_probe_in_main_hand(player_id: u32) -> bool needs { marrow.WorldRead } {
+    let mh: marrow.StackHandle = player_main_hand(player_id)
+    !stack_is_empty(mh) && mh.key.bits == hash_probe()
+}
+
+/// Returns `true` when `player_id` has a probe in main hand, offhand, or helmet slot.
+pub fn has_probe_somewhere(player_id: u32) -> bool needs { marrow.WorldRead, marrow.Data } {
+    let mh: marrow.StackHandle = player_main_hand(player_id)
+    if is_probe_in_hand(mh) {
+        return true
+    }
+    let oh: marrow.StackHandle = marrow.WorldRead.player_slot_get(player_id, SLOT_OFFHAND)
+    if is_probe_in_hand(oh) {
+        return true
+    }
+    let head: marrow.StackHandle = marrow.WorldRead.player_slot_get(player_id, SLOT_HEAD)
+    is_probe_helmet(head)
+}

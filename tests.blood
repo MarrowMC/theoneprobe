@@ -1,0 +1,889 @@
+namespace theoneprobe
+
+// Comprehensive unit, property, SimHost, anti-exploit, save-blob, GUI,
+// and zero-allocation budget tests for The One Probe.
+
+priv fn info_has_text(info: ProbeInfo, needle: str) -> bool {
+    let i: u64 = 0u64
+    while i < info.nodes.len() {
+        if info.nodes[i].text.contains(needle)
+            || info.nodes[i].prefix.contains(needle)
+            || info.nodes[i].suffix.contains(needle)
+        {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn info_count_kind(info: ProbeInfo, kind: ElementKind) -> u32 {
+    let n: u32 = 0u32
+    let i: u64 = 0u64
+    while i < info.nodes.len() {
+        if info.nodes[i].kind == kind {
+            n += 1u32
+        }
+        i += 1u64
+    }
+    n
+}
+
+priv fn sim_sent_count(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) -> u64 {
+    std.sync.Shared.with_mutex<marrow.SimState, u64>(sim, |mut s: marrow.SimState| -> u64 {
+        s.sent.len()
+    })
+}
+
+priv fn sim_last_sent_payload(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) -> Vec<u8> {
+    std.sync.Shared.with_mutex<marrow.SimState, Vec<u8>>(sim, |mut s: marrow.SimState| -> Vec<u8> {
+        if s.sent.is_empty() {
+            return Vec.new<u8>()
+        }
+        let last: u64 = s.sent.len() - 1u64
+        let raw: [u8] = s.sent[last].payload.view_of()
+        let out: Vec<u8> = Vec.with_capacity<u8>(raw.len())
+        let i: u64 = 0u64
+        while i < raw.len() {
+            out.push(raw[i])
+            i += 1u64
+        }
+        out
+    })
+}
+
+priv fn sim_clear_sent(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) {
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.sent.clear()
+    })
+}
+
+priv fn sim_set_time_ns(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, ns: u64) {
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.time_ns = ns
+    })
+}
+
+priv fn sim_set_player_uuid(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, pid: u32, hi: u64, lo: u64) {
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        let i: u64 = 0u64
+        while i < s.players.len() {
+            if s.players[i].id == pid {
+                s.players[i].uuid_hi = hi
+                s.players[i].uuid_lo = lo
+                return
+            }
+            i += 1u64
+        }
+    })
+}
+
+priv fn sim_tree_has(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, id: str) -> bool {
+    std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut s: marrow.SimState| -> bool {
+        let i: u64 = 0u64
+        while i < s.tree.len() {
+            if s.tree[i].id == id || s.tree[i].id.ends_with("/${id}") {
+                return true
+            }
+            i += 1u64
+        }
+        false
+    })
+}
+
+priv fn sim_clear_ui(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) {
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.tree.clear()
+        s.surfaces.clear()
+    })
+}
+
+priv fn make_stack(id: str, count: i64) -> marrow.StackHandle {
+    marrow.StackHandle {
+        key: resource.key_from_bits(std.hash.xxh64(id, 0u64)),
+        amount: count,
+        aux_val: 0u64,
+    }
+}
+
+priv fn make_alive_vitals() -> marrow.PlayerVitals {
+    let v: marrow.PlayerVitals = marrow.player_vitals_empty()
+    v.health = 20.0f32
+    v.max_health = 20.0f32
+    v.armor = 6u32
+    v
+}
+
+@budget(max_heap_allocs: 0)
+priv fn budget_hot_math(cfg: TopConfig) -> bool {
+    let c: u32 = argb_to_rgba(0x5500_6699u32)
+    let d: u32 = darken_argb(0xFFFF_8B1Bu32)
+    let (r, m): (marrow.Rect, f32) = compute_overlay_rect(100.0f32, 40.0f32, cfg.overlay, 0.0f32, 0.0f32, 640.0f32, 360.0f32, 1.0f32)
+    let dir: marrow.Vec3d = look_dir_from_angles(0.0f32, 0.0f32)
+    let hit: Option<f64> = ray_intersect_aabb(
+        marrow.Vec3d { x: 0.0f64, y: 1.0f64, z: 0.0f64 },
+        dir,
+        marrow.Vec3d { x: -0.5f64, y: 0.0f64, z: 3.0f64 },
+        marrow.Vec3d { x: 0.5f64, y: 2.0f64, z: 4.0f64 },
+        6.0f64,
+    )
+    let ok_reach: bool = block_within_reach(marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }, 2i32, 64i32, 0i32, server_reach_limit(cfg))
+    let vis: bool = is_hud_visibility_enabled(cfg, false)
+    let _jh: f64 = horse_jump_height(0.7f64)
+    c == 0x0066_9955u32 && d != 0u32 && r.x == 5.0f32 && m == 5.0f32 && hit.is_some() && ok_reach && vis
+}
+
+@budget(max_heap_allocs: 0)
+priv fn budget_screen_step(mut cli: ClientState) needs { marrow.Input, marrow.Ui } {
+    client_step_screen_state(mut cli)
+}
+
+test "content_pack_registers_exact_6_items_1_tab_2_keybinds" {
+    let b: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    register_content(mut b)
+    let res: Result<Vec<u8>, content.ContentError> = content.ContentPackBuilder.finish_checked(move b)
+    let .Ok { value } = res else {
+        assert false
+        return
+    }
+    let raw: [u8] = value.view_of()
+    assert content.count_of(raw, content.TBL_BLOCK) == 0u32
+    assert content.count_of(raw, content.TBL_ITEM) == 6u32
+    assert content.count_of(raw, content.TBL_CREATIVE_TAB) == 1u32
+    assert content.count_of(raw, content.TBL_KEYBIND) == 2u32
+}
+
+test "formatting_colors_and_text_styles" {
+    assert argb_to_rgba(0x5500_6699u32) == 0x0066_9955u32
+    assert argb_to_rgba(0xFF99_9999u32) == 0x9999_99FFu32
+    assert parse_hex_argb("ff999999") == 0xFF99_9999u32
+    assert parse_hex_argb("0x55006699") == 0x5500_6699u32
+    assert parse_hex_argb("#0") == 0u32
+    assert parse_hex_argb("not_hex") == 0u32
+    assert parse_hex_argb("123456789") == 0u32
+    assert format_hex_argb(0x5500_6699u32) == "55006699"
+    assert format_hex_argb(0u32) == "0"
+
+    // NumberFormat parity (including mB -> B / kB stripping and i64.MIN safety).
+    assert format_number(500i64, .Compact, "FE") == "500 FE"
+    assert format_number(3500i64, .Compact, "FE") == "3.5 kFE"
+    assert format_number(2_500_000i64, .Compact, "FE") == "2.5 MFE"
+    assert format_number(500i64, .Compact, "mB") == "500 mB"
+    assert format_number(1500i64, .Compact, "mB") == "1.5B"
+    assert format_number(2_500_000i64, .Compact, "mB") == "2.5 kB"
+    assert format_number(1234567i64, .Commas, "FE") == "1,234,567FE"
+    assert format_number(std.i64.MIN, .Commas, "") == "-9,223,372,036,854,775,808"
+    assert format_number(42i64, .Full, "FE") == "42FE"
+    assert format_number(42i64, .None, "mB") == "mB"
+
+    // Item counts & potion durations.
+    assert format_item_count(1i64) == ""
+    assert format_item_count(64i64) == "64"
+    assert format_item_count(99_999i64) == "99999"
+    assert format_item_count(120_000i64) == "120k"
+    assert format_item_count(5_000_000i64) == "5m"
+    assert format_item_count(3_000_000_000i64) == "3g"
+    assert format_potion_duration(32767i32) == "**:**"
+    assert format_potion_duration(-1i32) == "**:**"
+    assert format_potion_duration(1260i32) == "1:03"
+    assert format_two_decimals(3.5f64) == "3.5"
+    assert format_two_decimals(3.0f64) == "3"
+    assert format_two_decimals(3.146f64) == "3.15"
+
+    // Text style expansion + context inheritance.
+    let cfg: TopConfig = TopConfig.default()
+    assert style_spec_to_legacy("blue,italic") == "\u{00A7}9\u{00A7}o"
+    assert style_spec_to_legacy("white,underline") == "\u{00A7}f\u{00A7}n"
+    assert style_spec_to_legacy("gray,strikethrough") == "\u{00A7}7\u{00A7}m"
+    let exp: str = expand_text_styles("{=l=}Fuel: {=i=}5", cfg.text_styles.view_of())
+    assert exp == "\u{00A7}7Fuel: \u{00A7}r\u{00A7}f5"
+    cfg.text_styles[text_style_index(.Label)] = "context"
+    let exp_ctx: str = expand_text_styles("{=l=}Err: {=e=}Bad", cfg.text_styles.view_of())
+    assert exp_ctx == "\u{00A7}c\u{00A7}lErr: \u{00A7}r\u{00A7}c\u{00A7}lBad"
+
+    // Zero-alloc hot math check.
+    assert budget_hot_math(cfg)
+}
+
+test "codec_roundtrip_and_malformed_rejection" {
+    let req: GetInfoReq = GetInfoReq {
+        dim: -1i32,
+        x: 12i32,
+        y: 64i32,
+        z: -34i32,
+        mode: .Extended,
+        face: prim.FACE_UP,
+        hit: marrow.Vec3d { x: 12.5f64, y: 65.0f64, z: -33.5f64 },
+        pick_hash: 0x1234u64,
+    }
+    let enc: Vec<u8> = encode_c2s_get_info(req)
+    assert enc.len() == C2S_GET_INFO_BYTES
+    let .Some(.GetInfo { req: dec }) = decode_c2s(enc.view_of()) else {
+        assert false
+        return
+    }
+    assert dec.dim == req.dim && dec.x == req.x && dec.y == req.y && dec.z == req.z && dec.mode == req.mode && dec.face == req.face && dec.hit.x == req.hit.x && dec.hit.y == req.hit.y && dec.hit.z == req.hit.z && dec.pick_hash == req.pick_hash
+
+    // Truncated, bad version, bad mode, bad face, NaN hit, out-of-world coords.
+    assert decode_c2s(enc.view_of()[0u64..10u64]).is_none()
+    let bad: Vec<u8> = encode_c2s_get_info(req)
+    bad[0u64] = 99u8
+    assert decode_c2s(bad.view_of()).is_none()
+    let bad_mode: Vec<u8> = encode_c2s_get_info(req)
+    bad_mode[2u64] = 7u8
+    assert decode_c2s(bad_mode.view_of()).is_none()
+    let bad_face: Vec<u8> = encode_c2s_get_info(req)
+    bad_face[3u64] = 6u8
+    assert decode_c2s(bad_face.view_of()).is_none()
+    let nan_req: GetInfoReq = req
+    nan_req.hit.x = std.f64.from_bits(0x7FF8_0000_0000_0000u64)
+    assert decode_c2s(encode_c2s_get_info(nan_req).view_of()).is_none()
+    let inf_req: GetInfoReq = req
+    inf_req.hit.y = std.f64.from_bits(0x7FF0_0000_0000_0000u64)
+    assert decode_c2s(encode_c2s_get_info(inf_req).view_of()).is_none()
+    let far_req: GetInfoReq = req
+    far_req.x = 40_000_000i32
+    assert decode_c2s(encode_c2s_get_info(far_req).view_of()).is_none()
+
+    // Entity C2S roundtrip + zero entity_bits rejection.
+    let ereq: GetEntityInfoReq = GetEntityInfoReq {
+        dim: 0i32,
+        entity_bits: 42u64,
+        uuid_hi: 0xAAu64,
+        uuid_lo: 0xBBu64,
+        mode: .Normal,
+        hit: marrow.Vec3d { x: 1.0f64, y: 2.0f64, z: 3.0f64 },
+    }
+    let eenc: Vec<u8> = encode_c2s_get_entity_info(ereq)
+    assert eenc.len() == C2S_GET_ENTITY_INFO_BYTES
+    let .Some(.GetEntityInfo { req: edec }) = decode_c2s(eenc.view_of()) else {
+        assert false
+        return
+    }
+    assert edec.dim == ereq.dim && edec.entity_bits == ereq.entity_bits && edec.uuid_hi == ereq.uuid_hi && edec.uuid_lo == ereq.uuid_lo && edec.mode == ereq.mode && edec.hit.x == ereq.hit.x && edec.hit.y == ereq.hit.y && edec.hit.z == ereq.hit.z
+    let zero_e: GetEntityInfoReq = ereq
+    zero_e.entity_bits = 0u64
+    assert decode_c2s(encode_c2s_get_entity_info(zero_e).view_of()).is_none()
+
+    // Full S2C ProbeInfo roundtrip covering every ElementKind.
+    let cfg: TopConfig = TopConfig.default()
+    let info: ProbeInfo = ProbeInfo.new()
+    add_standard_block_header(mut info, cfg, .Normal, "Diamond Ore", "Minecraft", "minecraft:diamond_ore", std.hash.xxh64("minecraft:diamond_ore", 0u64))
+    add_harvest_info(mut info, cfg, false, "Pickaxe", "Iron")
+    add_energy_info(mut info, cfg, 5000i64, 10000i64)
+    add_fluid_info(mut info, cfg, "minecraft:water", std.hash.xxh64("minecraft:water", 0u64), "Water", 1500i64, 4000i64, false)
+    let _: u32 = probe_add_fluid(mut info, 0u32, "minecraft:lava", 9u64, 16i32, 16i32, 0xFFFF_8B1Bu32)
+    let _: u32 = probe_add_entity(mut info, 0u32, "minecraft:cow", 10u64, 11u64, 25i32, 25i32, 1.0f32)
+    let _: u32 = probe_add_padding(mut info, 0u32, 4i32, 4i32)
+    let orig_len: u64 = info.nodes.len()
+    let .Some(s2c) = encode_s2c_return_info(0i32, 1i32, 2i32, 3i32, .Some(move info)) else {
+        assert false
+        return
+    }
+    let .Some(.ReturnInfo { dim, x, y, z, info: .Some(dinfo) }) = decode_s2c(s2c.view_of()) else {
+        assert false
+        return
+    }
+    assert dim == 0i32 && x == 1i32 && y == 2i32 && z == 3i32
+    assert dinfo.nodes.len() == orig_len
+    // Every truncated prefix must fail closed.
+    let cut: u64 = 0u64
+    while cut < s2c.len() {
+        assert decode_s2c(s2c.view_of()[0u64..cut]).is_none()
+        cut += 1u64
+    }
+    // OpenGui and ServerPolicy bounds.
+    assert decode_s2c(encode_s2c_open_gui(GUI_CONFIG).view_of()).is_some()
+    assert decode_s2c(encode_s2c_open_gui(GUI_NOTE).view_of()).is_some()
+    assert decode_s2c(encode_s2c_open_gui(2u8).view_of()).is_none()
+    let bad_pol: [u8; 3] = [PROTO_VERSION, PKT_S2C_SERVER_POLICY, 4u8]
+    assert decode_s2c(bad_pol).is_none()
+}
+
+test "save_blob_roundtrip_and_corruption_rejection" {
+    let uuids: Vec<(u64, u64)> = Vec.new<(u64, u64)>()
+    uuids.push((0x1111u64, 0x2222u64))
+    uuids.push((0xDEAD_BEEFu64, 0xCAFE_BABEu64))
+    let blob: Vec<u8> = encode_got_note_blob(uuids.view_of())
+    let .Some(dec) = decode_got_note_blob(blob.view_of()) else {
+        assert false
+        return
+    }
+    assert dec.len() == 2u64
+    assert dec[0u64] == (0x1111u64, 0x2222u64)
+    assert dec[1u64] == (0xDEAD_BEEFu64, 0xCAFE_BABEu64)
+
+    // Flip every single byte and confirm integrity failure.
+    let i: u64 = 0u64
+    while i < blob.len() {
+        let mut_b: Vec<u8> = encode_got_note_blob(uuids.view_of())
+        mut_b[i] = mut_b[i] ^ 0x01u8
+        assert decode_got_note_blob(mut_b.view_of()).is_none()
+        i += 1u64
+    }
+    // Truncated and trailing byte rejected.
+    assert decode_got_note_blob(blob.view_of()[0u64..blob.len() - 1u64]).is_none()
+    let extra: Vec<u8> = encode_got_note_blob(uuids.view_of())
+    extra.push(0u8)
+    assert decode_got_note_blob(extra.view_of()).is_none()
+}
+
+test "block_state_parser_and_dynamic_max_age_and_providers" {
+    assert state_base_id("minecraft:wheat[age=3]") == "minecraft:wheat"
+    assert state_base_id("minecraft:stone") == "minecraft:stone"
+    assert (state_get_prop("minecraft:repeater[delay=3,facing=north,locked=true,powered=false]", "delay") ?? "") == "3"
+    assert (state_get_prop("minecraft:repeater[delay=3,facing=north,locked=true,powered=false]", "locked") ?? "") == "true"
+    assert state_get_prop("minecraft:stone", "age").is_none()
+    assert (state_with_prop("minecraft:cocoa[age=1,facing=north]", "age", "2") ?? "") == "minecraft:cocoa[age=2,facing=north]"
+
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+
+    let full_box: [f32; 6] = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32]
+    let a: u32 = 0u32
+    while a <= 7u32 {
+        marrow.sim_register_block_state(sim, 100u32 + a, "minecraft:wheat[age=${a}]", a == 0u32, marrow.BLOCK_KNOWN, 0.0f32, full_box)
+        a += 1u32
+    }
+    marrow.sim_register_block_state(sim, 200u32, "minecraft:diamond_ore", true, marrow.BLOCK_KNOWN | marrow.BLOCK_NEEDS_TOOL, 3.0f32, full_box)
+    marrow.sim_register_block_state(sim, 201u32, "minecraft:note_block[instrument=pling,note=12,powered=false]", true, marrow.BLOCK_KNOWN, 0.8f32, full_box)
+    marrow.sim_register_block_state(sim, 202u32, "minecraft:repeater[delay=4,facing=north,locked=true,powered=false]", true, marrow.BLOCK_KNOWN, 0.0f32, full_box)
+    marrow.sim_register_block_state(sim, 203u32, "minecraft:redstone_wire[east=none,north=none,power=11,south=none,west=none]", true, marrow.BLOCK_KNOWN, 0.0f32, full_box)
+    marrow.sim_register_block_state(sim, 204u32, "mekanism:energy_cube", true, marrow.BLOCK_KNOWN | marrow.BLOCK_ENTITY, 2.0f32, full_box)
+    marrow.sim_register_block_state(sim, 205u32, "minecraft:chest[facing=north,type=single,waterlogged=false]", true, marrow.BLOCK_KNOWN | marrow.BLOCK_ENTITY, 2.5f32, full_box)
+    marrow.sim_register_block_state(sim, 206u32, "minecraft:water[level=0]", true, marrow.BLOCK_KNOWN | marrow.BLOCK_FLUID_WATER | marrow.BLOCK_FLUID_SOURCE, 100.0f32, full_box)
+
+    let items: [str; 4] = ["minecraft:diamond_ore", "minecraft:chest", "minecraft:diamond", "minecraft:apple"]
+    marrow.sim_set_registry_ids(sim, std.hash.xxh64("minecraft:item", 0u64), items)
+    let fluids: [str; 2] = ["minecraft:water", "minecraft:lava"]
+    marrow.sim_set_registry_ids(sim, std.hash.xxh64("minecraft:fluid", 0u64), fluids)
+
+    let ore_key: resource.ResourceKey = resource.key_from_bits(std.hash.xxh64("minecraft:diamond_ore", 0u64))
+    marrow.sim_add_tag(sim, std.hash.xxh64("minecraft:mineable/pickaxe", 0u64), ore_key)
+    marrow.sim_add_tag(sim, std.hash.xxh64("minecraft:needs_iron_tool", 0u64), ore_key)
+
+    let _: ai.EntityId = marrow.sim_add_player(sim, 7u32, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    marrow.sim_set_player_vitals(sim, 7u32, .Some(make_alive_vitals()))
+
+    // Seed vanilla chest storage port with 2 stacks of diamonds (should compact to 10) + 1 apple.
+    marrow.sim_add_storage_port(sim, 0i32, 6i32, 64i32, 0i32, prim.FACE_ALL_MASK, 1u8, 27u64, 64i64)
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        let dk: resource.ResourceKey = resource.key_from_bits(std.hash.xxh64("minecraft:diamond", 0u64))
+        let ak: resource.ResourceKey = resource.key_from_bits(std.hash.xxh64("minecraft:apple", 0u64))
+        resource.Inventory.set(mut s.storage_ports[0u64].inv, 0u64, resource.ResourceStack { key: dk, amount: 4i64 })
+        resource.Inventory.set(mut s.storage_ports[0u64].inv, 1u64, resource.ResourceStack { key: dk, amount: 6i64 })
+        resource.Inventory.set(mut s.storage_ports[0u64].inv, 2u64, resource.ResourceStack { key: ak, amount: 3i64 })
+    })
+
+    let cat: CatalogCache = CatalogCache.new()
+    let cfg: TopConfig = TopConfig.default()
+
+    provide { marrow.SimHost(sim) } {
+        marrow.WorldWrite.set_block(0i32, 1i32, 64i32, 0i32, 103u32)
+        marrow.WorldWrite.set_block(0i32, 2i32, 64i32, 0i32, 107u32)
+        marrow.WorldWrite.set_block(0i32, 3i32, 64i32, 0i32, 200u32)
+        marrow.WorldWrite.set_block(0i32, 4i32, 64i32, 0i32, 201u32)
+        marrow.WorldWrite.set_block(0i32, 5i32, 64i32, 0i32, 202u32)
+        marrow.WorldWrite.set_block(0i32, 6i32, 64i32, 0i32, 205u32)
+        marrow.WorldWrite.set_block(0i32, 7i32, 64i32, 0i32, 203u32)
+        marrow.WorldWrite.set_block(0i32, 8i32, 64i32, 0i32, 204u32)
+        marrow.WorldWrite.set_block(0i32, 9i32, 64i32, 0i32, 206u32)
+
+        // Register PortBus FE + Fluid + Chemical on (8, 64, 0).
+        assert marrow.WorldWrite.port_register(0i32, 8i32, 64i32, 0i32, prim.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_ACCESS_BOTH, 100_000i64)
+        assert marrow.WorldWrite.port_sync_state(0i32, 8i32, 64i32, 0i32, prim.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, 1u64, 0u32, 45_000i64)
+        assert marrow.WorldWrite.port_register(0i32, 8i32, 64i32, 0i32, prim.FACE_NONE, marrow.PORT_DOMAIN_FLUID, marrow.PORT_ACCESS_BOTH, 8_000i64)
+        assert marrow.WorldWrite.port_sync_state(0i32, 8i32, 64i32, 0i32, prim.FACE_NONE, marrow.PORT_DOMAIN_FLUID, std.hash.xxh64("minecraft:water", 0u64), 0u32, 2_500i64)
+        assert marrow.WorldWrite.port_register(0i32, 8i32, 64i32, 0i32, prim.FACE_NONE, marrow.PORT_DOMAIN_CHEMICAL, marrow.PORT_ACCESS_BOTH, 10_000i64)
+        assert marrow.WorldWrite.port_sync_state(0i32, 8i32, 64i32, 0i32, prim.FACE_NONE, marrow.PORT_DOMAIN_CHEMICAL, std.hash.xxh64("mekanism:hydrogen", 0u64), 0u32, 1_000i64)
+
+        let .Some(w3) = build_block_probe_info(mut cat, cfg, 7u32, .Normal, 0i32, 1i32, 64i32, 0i32, prim.FACE_UP) else { assert false; return }
+        assert info_has_text(w3, "42%")
+        let .Some(w7) = build_block_probe_info(mut cat, cfg, 7u32, .Normal, 0i32, 2i32, 64i32, 0i32, prim.FACE_UP) else { assert false; return }
+        assert info_has_text(w7, "Fully grown")
+
+        // Bare hand on diamond ore -> red X (u=16) + "Pickaxe (level Iron)".
+        let .Some(ore) = build_block_probe_info(mut cat, cfg, 7u32, .Normal, 0i32, 3i32, 64i32, 0i32, prim.FACE_NORTH) else { assert false; return }
+        assert info_has_text(ore, "Pickaxe (level Iron)")
+        assert info_count_kind(ore, .Icon) == 1u32
+
+        // Note block, repeater, redstone wire, water.
+        let .Some(nb) = build_block_probe_info(mut cat, cfg, 7u32, .Normal, 0i32, 4i32, 64i32, 0i32, prim.FACE_UP) else { assert false; return }
+        assert info_has_text(nb, "pling F# (12)")
+        let .Some(rp) = build_block_probe_info(mut cat, cfg, 7u32, .Normal, 0i32, 5i32, 64i32, 0i32, prim.FACE_UP) else { assert false; return }
+        assert info_has_text(rp, "4 ticks") && info_has_text(rp, "Locked")
+        let .Some(rw) = build_block_probe_info(mut cat, cfg, 7u32, .Normal, 0i32, 7i32, 64i32, 0i32, prim.FACE_UP) else { assert false; return }
+        assert info_has_text(rw, "11")
+        let .Some(wt) = build_block_probe_info(mut cat, cfg, 7u32, .Normal, 0i32, 9i32, 64i32, 0i32, prim.FACE_UP) else { assert false; return }
+        assert info_has_text(wt, "minecraft:water_bucket") && info_count_kind(wt, .Fluid) == 1u32
+
+        // Chest hidden in NORMAL, shown detailed & compacted in EXTENDED.
+        let .Some(ch_n) = build_block_probe_info(mut cat, cfg, 7u32, .Normal, 0i32, 6i32, 64i32, 0i32, prim.FACE_NORTH) else { assert false; return }
+        assert !info_has_text(ch_n, "Diamond")
+        let .Some(ch_e) = build_block_probe_info(mut cat, cfg, 7u32, .Extended, 0i32, 6i32, 64i32, 0i32, prim.FACE_NORTH) else { assert false; return }
+        assert info_has_text(ch_e, "Diamond") && info_has_text(ch_e, "Apple")
+        // 1 header icon (chest) + 2 compacted stacks (diamond x10, apple x3) = 3 Item nodes.
+        assert info_count_kind(ch_e, .Item) == 3u32
+
+        // PortBus energy + fluid + chemical in EXTENDED.
+        let .Some(mk) = build_block_probe_info(mut cat, cfg, 7u32, .Extended, 0i32, 8i32, 64i32, 0i32, prim.FACE_NORTH) else { assert false; return }
+        assert info_count_kind(mk, .Progress) == 1u32
+        assert info_count_kind(mk, .Tank) == 2u32
+        assert info_has_text(mk, "2.5B/8.0B")
+    }
+
+    // META_ID_INVALID stacks must NEVER falsely merge.
+    let cs: Vec<CompactStack> = Vec.new<CompactStack>()
+    push_compact_stack(mut cs, 99u64, "minecraft:potion", "Potion", META_ID_INVALID, 1i64, true)
+    push_compact_stack(mut cs, 99u64, "minecraft:potion", "Potion", META_ID_INVALID, 1i64, true)
+    assert cs.len() == 2u64
+}
+
+test "pure_entity_and_be_builders_match_upstream" {
+    let cfg: TopConfig = TopConfig.default()
+    let info: ProbeInfo = ProbeInfo.new()
+    add_brewing_stand_info(mut info, 18i32, 240i32)
+    add_mob_spawner_info(mut info, "Zombie")
+    add_skull_info(mut info, "McJty")
+    add_unresolved_loot_info(mut info, .Normal, "minecraft:chests/simple_dungeon")
+    add_break_progress(mut info, 1u8, 0.55f32)
+    assert info_has_text(info, "18") && info_has_text(info, "240 ticks")
+    assert info_has_text(info, "Zombie") && info_has_text(info, "McJty")
+    assert info_has_text(info, "Loot hasn't resolved yet!")
+    assert !info_has_text(info, "simple_dungeon")
+
+    let dbg_loot: ProbeInfo = ProbeInfo.new()
+    add_unresolved_loot_info(mut dbg_loot, .Debug, "minecraft:chests/simple_dungeon")
+    assert info_has_text(dbg_loot, "simple_dungeon")
+
+    // Entity details: baby age (incl. i32.MIN safety), owner, horse stats, wolf collar, effects, debug.
+    let d: EntityInspectData = entity_inspect_empty()
+    d.is_living = true
+    d.is_mob = true
+    d.health = 15.0f32
+    d.has_max_health = true
+    d.max_health = 20.0f32
+    d.armor = 4i32
+    d.is_ageable = true
+    d.age = -600i32
+    d.has_owner = true
+    d.owner_name = "Alex"
+    d.has_horse_stats = true
+    d.jump_strength = 0.7f64
+    d.move_speed_attr = 0.25f64
+    d.collar_color = "red"
+    d.has_mob_debug = true
+    d.effects.push(EffectInspect { name: "Speed", amplifier: 1u32, potency_label: "II", duration_ticks: 600i32, beneficial: true, beneficial_known: true })
+    let ei: ProbeInfo = ProbeInfo.new()
+    add_entity_details(mut ei, cfg, .Extended, d)
+    assert info_has_text(ei, "15 / 20")
+    assert info_has_text(ei, "30s")
+    assert info_has_text(ei, "Alex")
+    assert info_has_text(ei, "Jump height: ")
+    assert info_has_text(ei, "red")
+    assert info_has_text(ei, "Speed II (0:30)")
+
+    let dmin: EntityInspectData = entity_inspect_empty()
+    dmin.is_living = true
+    dmin.is_ageable = true
+    dmin.age = std.i32.MIN
+    let emin: ProbeInfo = ProbeInfo.new()
+    add_entity_details(mut emin, cfg, .Normal, dmin)
+    assert info_has_text(emin, "Growing time: ")
+}
+
+test "server_security_reach_dim_dead_ratelimit_debug_and_needsprobe" {
+    // Pure mode authorization matrix.
+    assert authorize_probe_mode(PROBE_NOTNEEDED, .Debug, false, false) == .Some(.Normal)
+    assert authorize_probe_mode(PROBE_NEEDEDHARD, .Debug, false, false) == .None
+    assert authorize_probe_mode(PROBE_NEEDEDHARD, .Debug, true, true) == .Some(.Debug)
+    assert authorize_probe_mode(PROBE_NEEDEDHARD, .Normal, false, false) == .None
+    assert authorize_probe_mode(PROBE_NEEDEDHARD, .Normal, false, true) == .Some(.Normal)
+    assert authorize_probe_mode(PROBE_NEEDEDFOREXTENDED, .Extended, false, false) == .Some(.Normal)
+    assert authorize_probe_mode(PROBE_NEEDEDFOREXTENDED, .Extended, false, true) == .Some(.Extended)
+
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+
+    let full_box: [f32; 6] = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32]
+    marrow.sim_register_block_state(sim, 10u32, "minecraft:stone", true, marrow.BLOCK_KNOWN | marrow.BLOCK_NEEDS_TOOL, 1.5f32, full_box)
+    let _: ai.EntityId = marrow.sim_add_player(sim, 1u32, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    marrow.sim_set_player_vitals(sim, 1u32, .Some(make_alive_vitals()))
+    sim_set_time_ns(sim, 5_000_000_000u64)
+
+    let srv: ServerState = ServerState.new()
+    provide { marrow.SimHost(sim) } {
+        marrow.WorldWrite.set_block(0i32, 2i32, 64i32, 0i32, 10u32)
+        marrow.WorldWrite.set_block(0i32, 50i32, 64i32, 0i32, 10u32)
+        marrow.WorldWrite.set_block(-1i32, 2i32, 64i32, 0i32, 10u32)
+
+        // 1. Out of reach -> silently dropped.
+        let far: GetInfoReq = GetInfoReq { dim: 0i32, x: 50i32, y: 64i32, z: 0i32, mode: .Normal, face: 1u8, hit: marrow.Vec3d { x: 50.0f64, y: 64.0f64, z: 0.0f64 }, pick_hash: 0u64 }
+        server_handle_packet(mut srv, 1u32, .GetInfo { req: far })
+        assert sim_sent_count(sim) == 0u64
+
+        // 2. Wrong dimension -> silently dropped.
+        let wdim: GetInfoReq = GetInfoReq { dim: -1i32, x: 2i32, y: 64i32, z: 0i32, mode: .Normal, face: 1u8, hit: marrow.Vec3d { x: 2.0f64, y: 64.0f64, z: 0.0f64 }, pick_hash: 0u64 }
+        server_handle_packet(mut srv, 1u32, .GetInfo { req: wdim })
+        assert sim_sent_count(sim) == 0u64
+
+        // 2b. Unloaded chunk -> explicit "Chunk not loaded!" error.
+        let near_dbg: GetInfoReq = GetInfoReq { dim: 0i32, x: 2i32, y: 64i32, z: 0i32, mode: .Debug, face: 1u8, hit: marrow.Vec3d { x: 2.0f64, y: 64.0f64, z: 0.0f64 }, pick_hash: 0u64 }
+        server_handle_packet(mut srv, 1u32, .GetInfo { req: near_dbg })
+        let p0: Vec<u8> = sim_last_sent_payload(sim)
+        let .Some(.ReturnInfo { dim: _, x: _, y: _, z: _, info: .Some(i0) }) = decode_s2c(p0.view_of()) else { assert false; return }
+        assert info_has_text(i0, "Chunk not loaded!")
+        sim_clear_sent(sim)
+        assert marrow.WorldWrite.chunk_force(0i32, 0i32, 0i32, true)
+
+        // 3. Spoofed DEBUG without creativeprobe -> downgraded (Stone shown, no "Reg Name:").
+        server_handle_packet(mut srv, 1u32, .GetInfo { req: near_dbg })
+        assert sim_sent_count(sim) == 1u64
+        let p1: Vec<u8> = sim_last_sent_payload(sim)
+        let .Some(.ReturnInfo { dim: _, x: _, y: _, z: _, info: .Some(i1) }) = decode_s2c(p1.view_of()) else { assert false; return }
+        assert info_has_text(i1, "Stone") && !info_has_text(i1, "Reg Name:")
+        sim_clear_sent(sim)
+
+        // 4. Holding creativeprobe -> DEBUG allowed ("Reg Name:" present).
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, make_stack("theoneprobe:creativeprobe", 1i64))
+        server_handle_packet(mut srv, 1u32, .GetInfo { req: near_dbg })
+        let p2: Vec<u8> = sim_last_sent_payload(sim)
+        let .Some(.ReturnInfo { dim: _, x: _, y: _, z: _, info: .Some(i2) }) = decode_s2c(p2.view_of()) else { assert false; return }
+        assert info_has_text(i2, "Reg Name:")
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.stack_handle_empty())
+        sim_clear_sent(sim)
+
+        // 5. PROBE_NEEDEDHARD denies without probe, allows with helmet (and NOT helmet in hand!).
+        srv.cfg.needs_probe = PROBE_NEEDEDHARD
+        assert marrow.WorldWrite.set_player_slot(1u32, 0u16, make_stack("theoneprobe:iron_helmet_probe", 1i64))
+        assert !has_probe_somewhere(1u32)
+        let near: GetInfoReq = GetInfoReq { dim: 0i32, x: 2i32, y: 64i32, z: 0i32, mode: .Normal, face: 1u8, hit: marrow.Vec3d { x: 2.0f64, y: 64.0f64, z: 0.0f64 }, pick_hash: 0u64 }
+        server_handle_packet(mut srv, 1u32, .GetInfo { req: near })
+        let p3: Vec<u8> = sim_last_sent_payload(sim)
+        let .Some(.ReturnInfo { dim: _, x: _, y: _, z: _, info: .None }) = decode_s2c(p3.view_of()) else { assert false; return }
+        sim_clear_sent(sim)
+
+        assert marrow.WorldWrite.set_player_slot(1u32, SLOT_HEAD, make_stack("theoneprobe:iron_helmet_probe", 1i64))
+        assert has_probe_somewhere(1u32)
+        server_handle_packet(mut srv, 1u32, .GetInfo { req: near })
+        let p4: Vec<u8> = sim_last_sent_payload(sim)
+        let .Some(.ReturnInfo { dim: _, x: _, y: _, z: _, info: .Some(_) }) = decode_s2c(p4.view_of()) else { assert false; return }
+        sim_clear_sent(sim)
+
+        // 6. Dead player -> dropped.
+        let dead: marrow.PlayerVitals = make_alive_vitals()
+        dead.flags = marrow.PLAYER_FLAG_DEAD
+        dead.health = 0.0f32
+        marrow.sim_set_player_vitals(sim, 1u32, .Some(dead))
+        server_handle_packet(mut srv, 1u32, .GetInfo { req: near })
+        assert sim_sent_count(sim) == 0u64
+        marrow.sim_set_player_vitals(sim, 1u32, .Some(make_alive_vitals()))
+
+        // 7. Rate limit enforces max 20/sec and resets after 1s.
+        let rates: Vec<RateEntry> = Vec.new<RateEntry>()
+        let k: u32 = 0u32
+        while k < RATE_LIMIT_MAX_PER_SEC {
+            assert rate_limit_allow(mut rates, 9u32, 10_000_000_000u64)
+            k += 1u32
+        }
+        assert !rate_limit_allow(mut rates, 9u32, 10_500_000_000u64)
+        assert rate_limit_allow(mut rates, 9u32, 11_000_000_000u64)
+        assert !rate_limit_allow(mut rates, 0u32, 11_000_000_000u64)
+    }
+}
+
+test "commands_perm_levels_item_actions_and_spawn_note_persistence" {
+    assert parse_top_command("theoneprobe config") == .OpenConfig
+    assert parse_top_command("/top config") == .OpenConfig
+    assert parse_top_command("topcfg") == .OpenConfig
+    assert parse_top_command("theoneprobe need") == .OpenNote
+    assert parse_top_command("top need") == .OpenNote
+    assert parse_top_command("topneed") == .OpenNote
+    assert parse_top_command("top need 2") == .SetNeed { mode: PROBE_NEEDEDHARD }
+    assert parse_top_command("topneed 9") == .Invalid
+    assert parse_top_command("gamemode creative") == .Ignore
+
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let _: ai.EntityId = marrow.sim_add_player(sim, 5u32, 0i32, marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    sim_set_player_uuid(sim, 5u32, 0xABCDu64, 0x1234u64)
+
+    let srv: ServerState = ServerState.new()
+    provide { marrow.SimHost(sim) } {
+        // Non-op (perm 0) cannot change server needsProbe.
+        assert server_on_command(mut srv, marrow.CommandEvent { sender_id: 5u32, text: "top need 0", perm_level: 0u8 })
+        assert srv.cfg.needs_probe == PROBE_NEEDEDFOREXTENDED
+        // Op (perm 2) can change server needsProbe and broadcasts policy.
+        assert server_on_command(mut srv, marrow.CommandEvent { sender_id: 5u32, text: "top need 2", perm_level: 2u8 })
+        assert srv.cfg.needs_probe == PROBE_NEEDEDHARD
+        assert sim_sent_count(sim) >= 1u64
+        sim_clear_sent(sim)
+
+        // Item actions cancel event and send right GUI.
+        let ev: marrow.EventContext = marrow.event_context_empty()
+        ev.player_id = 5u32
+        ev.item_hash = hash_probe_note()
+        assert server_on_item_action(ev)
+        let .Some(.OpenGui { gui: g1 }) = decode_s2c(sim_last_sent_payload(sim).view_of()) else { assert false; return }
+        assert g1 == GUI_NOTE
+        ev.flags = 1u32
+        assert server_on_item_action(ev)
+        let .Some(.OpenGui { gui: g2 }) = decode_s2c(sim_last_sent_payload(sim).view_of()) else { assert false; return }
+        assert g2 == GUI_CONFIG
+
+        // First-join spawnNote grants once, survives save -> reload (no duplicate!).
+        server_on_player_join(mut srv, 5u32)
+        let s0: marrow.StackHandle = marrow.WorldRead.player_slot_get(5u32, 0u16)
+        assert s0.key.bits == hash_probe_note() && s0.amount == 1i64
+        server_save_world(mut srv)
+
+        // Clear slot 0 (simulating player tossing note) and reload world.
+        assert marrow.WorldWrite.set_player_slot(5u32, 0u16, marrow.stack_handle_empty())
+        let srv2: ServerState = ServerState.new()
+        server_load_world(mut srv2)
+        assert srv2.got_note.len() == 1u64
+        server_on_player_join(mut srv2, 5u32)
+        assert stack_is_empty(marrow.WorldRead.player_slot_get(5u32, 0u16))
+    }
+}
+
+test "config_presets_gui_and_hud_suppression" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer {
+        provide { marrow.SimHost(sim) } { on_shutdown() }
+        marrow.sim_close(move sim)
+    }
+
+    let cli: ClientState = ClientState.new()
+    provide { marrow.SimHost(sim) } {
+        // Apply presets and verify reload persistence.
+        config_apply_preset(mut cli.cfg, .Waila)
+        assert config_matches_preset(cli.cfg, .Waila)
+        config_apply_preset(mut cli.cfg, .BlackAndWhite)
+        assert config_matches_preset(cli.cfg, .BlackAndWhite)
+        config_set_pos(mut cli.cfg, -1i32, 5i32, -1i32, -1i32)
+        config_set_scale(mut cli.cfg, 0.8f32)
+        let reloaded: TopConfig = load_config()
+        assert config_matches_preset(reloaded, .BlackAndWhite)
+        assert reloaded.overlay.left_x == -1i32 && reloaded.overlay.top_y == 5i32
+        assert reloaded.text_styles[text_style_index(.Error)] == "white,underline"
+
+        // Entity blacklist patterns: *, modid, modid:entityid.
+        let bl_cfg: TopConfig = TopConfig.default()
+        bl_cfg.blacklist_entities = parse_entity_blacklist("minecraft:bat, demo")
+        assert is_entity_blacklisted(bl_cfg, "minecraft:bat")
+        assert !is_entity_blacklisted(bl_cfg, "minecraft:cow")
+        assert is_entity_blacklisted(bl_cfg, "demo:drone")
+        bl_cfg.blacklist_entities = parse_entity_blacklist("*")
+        assert is_entity_blacklisted(bl_cfg, "minecraft:cow")
+
+        // Keybind toggle/hold helpers.
+        handle_toggle_liquids(mut cli.cfg)
+        assert cli.cfg.show_liquids
+        handle_toggle_visible(mut cli.cfg)
+        assert !cli.cfg.is_visible
+        cli.cfg.hold_key_to_make_visible = true
+        handle_toggle_visible(mut cli.cfg)
+        assert !cli.cfg.is_visible
+        assert !is_hud_visibility_enabled(cli.cfg, false)
+        assert is_hud_visibility_enabled(cli.cfg, true)
+        cli.cfg.hold_key_to_make_visible = false
+        config_set_visible(mut cli.cfg, true)
+
+        // Pending screen waits while a vanilla screen (e.g. ChatScreen) is open, then opens.
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+            s.gui_screen_open = true
+            s.viewport_w = 640i32
+            s.viewport_h = 360i32
+        })
+        client_request_open_screen(mut cli, ACTIVE_SCREEN_CONFIG)
+        budget_screen_step(mut cli)
+        assert cli.active_screen == ACTIVE_SCREEN_NONE && cli.pending_screen == ACTIVE_SCREEN_CONFIG
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+            s.gui_screen_open = false
+        })
+        budget_screen_step(mut cli)
+        assert cli.active_screen == ACTIVE_SCREEN_CONFIG
+
+        // Render GuiConfig and click WAILA preset.
+        sim_clear_ui(sim)
+        client_render_hud(mut cli)
+        assert sim_tree_has(sim, "top.cfg.preset.waila")
+        marrow.sim_click(sim, "top.cfg.preset.waila")
+        client_render_hud(mut cli)
+        assert config_matches_preset(cli.cfg, .Waila)
+
+        // Escape closes GuiConfig (zero-alloc step).
+        marrow.sim_set_key(sim, marrow.KEY_ESCAPE, true)
+        budget_screen_step(mut cli)
+        assert cli.active_screen == ACTIVE_SCREEN_NONE
+        marrow.sim_set_key(sim, marrow.KEY_ESCAPE, false)
+
+        // GuiNote hides mode buttons when server enforces PROBE_NEEDEDHARD.
+        sim_clear_ui(sim)
+        let _: GuiAction = render_gui_note(mut cli.cfg, PROBE_NEEDEDHARD)
+        assert !sim_tree_has(sim, "top.note.btn.needed")
+        sim_clear_ui(sim)
+        let _: GuiAction = render_gui_note(mut cli.cfg, PROBE_NOTNEEDED)
+        assert sim_tree_has(sim, "top.note.btn.needed")
+
+        // Verify all 9 anchor positions snap to whole pixels and stay in bounds (incl. ultrawide 3440x1440 / 3).
+        let st: OverlayStyle = overlay_style_default()
+        st.left_x = -1i32
+        st.right_x = 5i32
+        st.top_y = -1i32
+        st.bottom_y = 20i32
+        let (br, _m): (marrow.Rect, f32) = compute_overlay_rect(120.0f32, 40.0f32, st, 0.0f32, 0.0f32, 1146.0f32, 480.0f32, 1.0f32)
+        assert br.x + br.w == 1141.0f32 && br.y + br.h == 460.0f32
+
+        // F1 and open-screen suppression + no ghost screen after on_world_load.
+        cli.active_screen = ACTIVE_SCREEN_NOTE
+        client_reset_session(mut cli)
+        assert cli.active_screen == ACTIVE_SCREEN_NONE
+        on_init()
+        on_world_load()
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+            s.config.insert("hud.hidden", "1")
+        })
+        sim_clear_ui(sim)
+        on_hud_2d()
+        assert !sim_tree_has(sim, "top.hud.box")
+    }
+}
+
+test "vcat_ingest_and_all_14_hooks_end_to_end" {
+    // Build a valid VCAT v1 snapshot with 1 item and 1 fluid.
+    let id_s: str = "minecraft:diamond_ore"
+    let nm_s: str = "Diamond Ore"
+    let body: prim.ByteWriter = prim.ByteWriter.new()
+    body.push_u8(0u8)
+    body.push_u8(64u8)
+    body.push_u16_le(id_s.len().to_u16())
+    body.push_u16_le(nm_s.len().to_u16())
+    body.push_u16_le(0u16)
+    body.push_u32_le(0u32)
+    body.push_u64_le(std.hash.xxh64(id_s, 0u64))
+    body.push_bytes(id_s)
+    body.push_bytes(nm_s)
+    let bv: Vec<u8> = body.into_vec()
+    let vcat: prim.ByteWriter = prim.ByteWriter.new()
+    vcat.push_u32_le(0x5441_4356u32)
+    vcat.push_u16_le(1u16)
+    vcat.push_u16_le(0u16)
+    vcat.push_u32_le(1u32)
+    vcat.push_u32_le((16u64 + bv.len()).to_u32())
+    vcat.push_bytes(bv.view_of())
+    let vcat_bytes: Vec<u8> = vcat.into_vec()
+
+    let cat: CatalogCache = CatalogCache.new()
+    assert catalog_ingest_vcat_bytes(mut cat, vcat_bytes.view_of())
+    assert !catalog_ingest_vcat_bytes(mut cat, vcat_bytes.view_of()[0u64..10u64])
+    assert catalog_has_item(cat, std.hash.xxh64(id_s, 0u64))
+
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer {
+        provide { marrow.SimHost(sim) } { on_shutdown() }
+        marrow.sim_close(move sim)
+    }
+
+    let full_box: [f32; 6] = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32]
+    marrow.sim_register_block_state(sim, 30u32, "minecraft:diamond_ore", true, marrow.BLOCK_KNOWN | marrow.BLOCK_NEEDS_TOOL, 3.0f32, full_box)
+    let _: ai.EntityId = marrow.sim_add_player(sim, 3u32, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    sim_set_player_uuid(sim, 3u32, 0x77u64, 0x88u64)
+    let vit: marrow.PlayerVitals = make_alive_vitals()
+    vit.target_kind = marrow.TARGET_BLOCK
+    vit.target_bx = 0i32
+    vit.target_by = 65i32
+    vit.target_bz = 3i32
+    vit.target_face = prim.FACE_NORTH
+    vit.target_x = 0.5f64
+    vit.target_y = 65.5f64
+    vit.target_z = 3.0f64
+    marrow.sim_set_player_vitals(sim, 3u32, .Some(vit))
+    marrow.sim_set_player_vitals(sim, marrow.LOCAL_PLAYER_ID, .Some(vit))
+    sim_set_time_ns(sim, 2_000_000_000u64)
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.viewport_w = 640i32
+        s.viewport_h = 360i32
+        s.config.insert("ui.vanilla_catalog_vcat_hex", prim.encode_hex_bytes(vcat_bytes.view_of()))
+    })
+
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.chunk_force(0i32, 0i32, 0i32, true)
+        marrow.WorldWrite.set_block(0i32, 0i32, 65i32, 3i32, 30u32)
+        on_init()
+        on_config_reload()
+        on_world_load()
+
+        // PlayerJoin -> grants probenote and sends policy.
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+            let ev: marrow.EventContext = marrow.event_context_empty()
+            ev.player_id = 3u32
+            s.current_event = ev
+        })
+        on_player_join()
+        on_server_tick()
+        assert marrow.WorldRead.player_slot_get(3u32, 0u16).key.bits == hash_probe_note()
+        sim_clear_sent(sim)
+
+        // Client HUD requests block info -> push to server inbox -> on_net_c2s -> push reply -> on_net_s2c -> render!
+        on_hud_2d()
+        assert sim_sent_count(sim) == 1u64
+        let c2s_raw: Vec<u8> = sim_last_sent_payload(sim)
+        sim_clear_sent(sim)
+        marrow.sim_push_packet(sim, net_channel_c2s(), 3u32, c2s_raw.view_of())
+        assert on_net_c2s() == 1u32
+        assert sim_sent_count(sim) == 1u64
+        let s2c_raw: Vec<u8> = sim_last_sent_payload(sim)
+        sim_clear_sent(sim)
+        marrow.sim_push_packet(sim, net_channel_s2c(), 0u32, s2c_raw.view_of())
+        assert on_net_s2c() == 1u32
+
+        sim_clear_ui(sim)
+        on_hud_2d()
+        assert sim_tree_has(sim, "top.hud.box")
+        // Verify every emitted surface is sharp (radius_px == 0) and integer-snapped.
+        let all_sharp: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut s: marrow.SimState| -> bool {
+            let i: u64 = 0u64
+            while i < s.surfaces.len() {
+                let (_ly, r, st): (marrow.UiLayer, marrow.Rect, marrow.SurfaceStyle) = s.surfaces[i]
+                if st.radius_px != 0u8
+                    || r.x != std.f32.floor(r.x)
+                    || r.y != std.f32.floor(r.y)
+                    || r.w != std.f32.floor(r.w)
+                    || r.h != std.f32.floor(r.h)
+                {
+                    return false
+                }
+                i += 1u64
+            }
+            s.surfaces.len() > 0u64
+        })
+        assert all_sharp
+
+        // Suppress when a vanilla screen (Pause/Chat/Container) is open.
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+            s.gui_screen_open = true
+        })
+        sim_clear_ui(sim)
+        on_hud_2d()
+        assert !sim_tree_has(sim, "top.hud.box")
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+            s.gui_screen_open = false
+        })
+
+        // Exercise on_item_action, on_command_exec, on_client_tick, on_world_save, on_player_leave.
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+            let ev: marrow.EventContext = marrow.event_context_empty()
+            ev.player_id = 3u32
+            ev.item_hash = hash_probe()
+            s.current_event = ev
+            s.current_command_text = "top config"
+        })
+        assert on_item_action()
+        assert on_command_exec()
+        on_client_tick()
+        on_world_save()
+        on_player_leave()
+    }
+}

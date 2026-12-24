@@ -1,0 +1,727 @@
+namespace theoneprobe
+
+// Fail-closed, bounded binary wire codec for C2S/S2C probe packets and the
+// `TOPN` v1 `playergotnote` world save blob.
+
+/// Protocol version byte for all `theoneprobe` network packets.
+pub const PROTO_VERSION: u8 = 1u8
+
+/// C2S packet tag: request block probe info.
+pub const PKT_C2S_GET_INFO: u8 = 1u8
+/// C2S packet tag: request entity probe info.
+pub const PKT_C2S_GET_ENTITY_INFO: u8 = 2u8
+
+/// S2C packet tag: block probe info response.
+pub const PKT_S2C_RETURN_INFO: u8 = 11u8
+/// S2C packet tag: entity probe info response.
+pub const PKT_S2C_RETURN_ENTITY_INFO: u8 = 12u8
+/// S2C packet tag: open `GuiConfig` (`0`) or `GuiNote` (`1`).
+pub const PKT_S2C_OPEN_GUI: u8 = 13u8
+/// S2C packet tag: synchronize authoritative server `needsProbe` policy.
+pub const PKT_S2C_SERVER_POLICY: u8 = 14u8
+
+/// Maximum accepted C2S packet length in bytes.
+pub const MAX_C2S_BYTES: u64 = 128u64
+/// Maximum accepted/emitted S2C packet length in bytes.
+pub const MAX_S2C_BYTES: u64 = 32_768u64
+
+/// Exact wire length of `PKT_C2S_GET_INFO`:
+/// `ver(1) + tag(1) + mode(1) + face(1) + dim(4) + x(4) + y(4) + z(4) + hit(24) + pick_hash(8) = 52`.
+pub const C2S_GET_INFO_BYTES: u64 = 52u64
+/// Exact wire length of `PKT_C2S_GET_ENTITY_INFO`:
+/// `ver(1) + tag(1) + mode(1) + pad(1) + dim(4) + entity_bits(8) + uuid_hi(8) + uuid_lo(8) + hit(24) = 56`.
+pub const C2S_GET_ENTITY_INFO_BYTES: u64 = 56u64
+
+/// Magic FourCC for `playergotnote` world save blob (`"TOPN"` LE).
+pub const SAVE_NOTE_MAGIC: u32 = 0x4E50_4F54u32
+/// Version of `playergotnote` world save blob.
+pub const SAVE_NOTE_VERSION: u32 = 1u32
+/// Maximum player UUIDs stored in `playergotnote`.
+pub const SAVE_NOTE_MAX_PLAYERS: u64 = 16_384u64
+/// Header (12 B: magic, version, count) + trailer (8 B: xxh64 digest).
+pub const SAVE_NOTE_OVERHEAD: u64 = 20u64
+
+/// Decoded `C2S_GET_INFO` request.
+@derive(Copy)
+pub struct GetInfoReq {
+    /// Target dimension ID.
+    pub dim: i32
+    /// Target block X.
+    pub x: i32
+    /// Target block Y.
+    pub y: i32
+    /// Target block Z.
+    pub z: i32
+    /// Requested probe mode (server re-validates).
+    pub mode: ProbeMode
+    /// Hit block face (`0..=5`, or `prim.FACE_NONE`).
+    pub face: u8
+    /// World-space hit position (validated finite).
+    pub hit: marrow.Vec3d
+    /// Optional client-hinted pick-block item hash (never trusted for authority).
+    pub pick_hash: u64
+}
+
+/// Decoded `C2S_GET_ENTITY_INFO` request.
+@derive(Copy)
+pub struct GetEntityInfoReq {
+    /// Target dimension ID.
+    pub dim: i32
+    /// Target `ai.EntityId.bits`.
+    pub entity_bits: u64
+    /// Target entity UUID high 64 bits.
+    pub uuid_hi: u64
+    /// Target entity UUID low 64 bits.
+    pub uuid_lo: u64
+    /// Requested probe mode (server re-validates).
+    pub mode: ProbeMode
+    /// World-space hit position (validated finite).
+    pub hit: marrow.Vec3d
+}
+
+/// Decoded inbound C2S message.
+pub enum C2sPacket {
+    /// Block inspection request.
+    GetInfo { req: GetInfoReq },
+    /// Entity inspection request.
+    GetEntityInfo { req: GetEntityInfoReq },
+}
+
+/// Decoded inbound S2C message.
+pub enum S2cPacket {
+    /// Block inspection response (`info` is `.None` when hidden/denied).
+    ReturnInfo { dim: i32, x: i32, y: i32, z: i32, info: Option<ProbeInfo> },
+    /// Entity inspection response (`info` is `.None` when hidden/denied).
+    ReturnEntityInfo { entity_bits: u64, uuid_hi: u64, uuid_lo: u64, info: Option<ProbeInfo> },
+    /// Open `GuiConfig` (`0`) or `GuiNote` (`1`).
+    OpenGui { gui: u8 },
+    /// Server-authoritative `needsProbe` value (`0..=3`).
+    ServerPolicy { needs_probe: u8 },
+}
+
+priv fn vec3_finite(v: marrow.Vec3d) -> bool {
+    std.f64.is_finite(v.x) && std.f64.is_finite(v.y) && std.f64.is_finite(v.z)
+}
+
+priv fn push_str_u16(mut w: prim.ByteWriter, s: str) {
+    let clamped: str = clamp_utf8(s, MAX_ELEMENT_STR_BYTES)
+    let raw: [u8] = clamped
+    w.push_u16_le(raw.len().to_u16())
+    if raw.len() > 0u64 {
+        w.push_bytes(raw)
+    }
+}
+
+priv fn read_str_u16(mut r: prim.ByteReader) -> Option<str> {
+    let .Some(len_u16) = r.read_u16_le() else { return .None }
+    let len: u64 = len_u16.to_u64()
+    if len > MAX_ELEMENT_STR_BYTES {
+        return .None
+    }
+    if len == 0u64 {
+        return .Some("")
+    }
+    let .Some(raw) = r.take(len) else { return .None }
+    if !std.bytes.is_valid_utf8(raw) {
+        return .None
+    }
+    try { .Some(std.text.from_utf8_slice(raw)?) } catch { std.Malformed { .. } => .None }
+}
+
+/// Encodes a `C2S_GET_INFO` packet into a fixed 52-byte buffer.
+pub fn encode_c2s_get_info(req: GetInfoReq) -> Vec<u8> {
+    let w: prim.ByteWriter = prim.ByteWriter.with_capacity(C2S_GET_INFO_BYTES)
+    w.push_u8(PROTO_VERSION)
+    w.push_u8(PKT_C2S_GET_INFO)
+    w.push_u8(probe_mode_to_u8(req.mode))
+    w.push_u8(req.face)
+    w.push_i32_le(req.dim)
+    w.push_i32_le(req.x)
+    w.push_i32_le(req.y)
+    w.push_i32_le(req.z)
+    w.push_f64_le(req.hit.x)
+    w.push_f64_le(req.hit.y)
+    w.push_f64_le(req.hit.z)
+    w.push_u64_le(req.pick_hash)
+    w.into_vec()
+}
+
+/// Encodes a `C2S_GET_ENTITY_INFO` packet into a fixed 56-byte buffer.
+pub fn encode_c2s_get_entity_info(req: GetEntityInfoReq) -> Vec<u8> {
+    let w: prim.ByteWriter = prim.ByteWriter.with_capacity(C2S_GET_ENTITY_INFO_BYTES)
+    w.push_u8(PROTO_VERSION)
+    w.push_u8(PKT_C2S_GET_ENTITY_INFO)
+    w.push_u8(probe_mode_to_u8(req.mode))
+    w.push_u8(0u8)
+    w.push_i32_le(req.dim)
+    w.push_u64_le(req.entity_bits)
+    w.push_u64_le(req.uuid_hi)
+    w.push_u64_le(req.uuid_lo)
+    w.push_f64_le(req.hit.x)
+    w.push_f64_le(req.hit.y)
+    w.push_f64_le(req.hit.z)
+    w.into_vec()
+}
+
+/// Decodes and strictly validates an inbound C2S packet. Returns `.None` on any error.
+pub fn decode_c2s(raw: [u8]) -> Option<C2sPacket> {
+    if raw.len() < 2u64 || raw.len() > MAX_C2S_BYTES {
+        return .None
+    }
+    let r: prim.ByteReader = prim.ByteReader.new(raw)
+    let .Some(ver) = r.read_u8() else { return .None }
+    if ver != PROTO_VERSION {
+        return .None
+    }
+    let .Some(tag) = r.read_u8() else { return .None }
+    if tag == PKT_C2S_GET_INFO {
+        if raw.len() != C2S_GET_INFO_BYTES {
+            return .None
+        }
+        let .Some(mb) = r.read_u8() else { return .None }
+        let .Some(mode) = probe_mode_from_u8(mb) else { return .None }
+        let .Some(face) = r.read_u8() else { return .None }
+        if face > 5u8 && face != prim.FACE_NONE {
+            return .None
+        }
+        let .Some(dim) = r.read_i32_le() else { return .None }
+        let .Some(x) = r.read_i32_le() else { return .None }
+        let .Some(y) = r.read_i32_le() else { return .None }
+        let .Some(z) = r.read_i32_le() else { return .None }
+        if x < -30_000_000i32 || x > 30_000_000i32 || z < -30_000_000i32 || z > 30_000_000i32 || y < -2048i32 || y > 2048i32 {
+            return .None
+        }
+        let .Some(hx) = r.read_f64_le() else { return .None }
+        let .Some(hy) = r.read_f64_le() else { return .None }
+        let .Some(hz) = r.read_f64_le() else { return .None }
+        let hit: marrow.Vec3d = marrow.Vec3d { x: hx, y: hy, z: hz }
+        if !vec3_finite(hit) {
+            return .None
+        }
+        let .Some(pick_hash) = r.read_u64_le() else { return .None }
+        if r.remaining() != 0u64 {
+            return .None
+        }
+        .Some(.GetInfo { req: GetInfoReq { dim, x, y, z, mode, face, hit, pick_hash } })
+    } else if tag == PKT_C2S_GET_ENTITY_INFO {
+        if raw.len() != C2S_GET_ENTITY_INFO_BYTES {
+            return .None
+        }
+        let .Some(mb) = r.read_u8() else { return .None }
+        let .Some(mode) = probe_mode_from_u8(mb) else { return .None }
+        let .Some(pad) = r.read_u8() else { return .None }
+        if pad != 0u8 {
+            return .None
+        }
+        let .Some(dim) = r.read_i32_le() else { return .None }
+        let .Some(entity_bits) = r.read_u64_le() else { return .None }
+        let .Some(uuid_hi) = r.read_u64_le() else { return .None }
+        let .Some(uuid_lo) = r.read_u64_le() else { return .None }
+        if entity_bits == 0u64 {
+            return .None
+        }
+        let .Some(hx) = r.read_f64_le() else { return .None }
+        let .Some(hy) = r.read_f64_le() else { return .None }
+        let .Some(hz) = r.read_f64_le() else { return .None }
+        let hit: marrow.Vec3d = marrow.Vec3d { x: hx, y: hy, z: hz }
+        if !vec3_finite(hit) {
+            return .None
+        }
+        if r.remaining() != 0u64 {
+            return .None
+        }
+        .Some(.GetEntityInfo { req: GetEntityInfoReq { dim, entity_bits, uuid_hi, uuid_lo, mode, hit } })
+    } else {
+        .None
+    }
+}
+
+priv fn encode_probe_info_into(mut w: prim.ByteWriter, info_opt: Option<ProbeInfo>) -> bool {
+    let .Some(info) = info_opt else {
+        w.push_u8(0u8)
+        return true
+    }
+    if info.nodes.len() == 0u64 || info.nodes.len() > MAX_PROBE_ELEMENTS {
+        w.push_u8(0u8)
+        return true
+    }
+    w.push_u8(1u8)
+    w.push_u16_le(info.nodes.len().to_u16())
+    let i: u64 = 0u64
+    while i < info.nodes.len() {
+        let n: ProbeNode = probe_node_clone(info.nodes[i])
+        w.push_u8(element_kind_to_u8(n.kind))
+        w.push_u32_le(n.parent)
+        match n.kind {
+            .Vertical => {
+                w.push_u8(if n.layout.has_border { 1u8 } else { 0u8 })
+                w.push_u32_le(n.layout.border_color_argb)
+                w.push_u8(alignment_to_u8(n.layout.alignment))
+                w.push_i32_le(n.layout.spacing)
+                w.push_i32_le(n.layout.pad_top)
+                w.push_i32_le(n.layout.pad_bottom)
+                w.push_i32_le(n.layout.pad_left)
+                w.push_i32_le(n.layout.pad_right)
+            },
+            .Horizontal => {
+                w.push_u8(if n.layout.has_border { 1u8 } else { 0u8 })
+                w.push_u32_le(n.layout.border_color_argb)
+                w.push_u8(alignment_to_u8(n.layout.alignment))
+                w.push_i32_le(n.layout.spacing)
+                w.push_i32_le(n.layout.pad_top)
+                w.push_i32_le(n.layout.pad_bottom)
+                w.push_i32_le(n.layout.pad_left)
+                w.push_i32_le(n.layout.pad_right)
+            },
+            .Text => {
+                push_str_u16(mut w, n.text)
+            },
+            .ItemLabel => {
+                push_str_u16(mut w, n.text)
+            },
+            .Item => {
+                w.push_u64_le(n.key_hash)
+                w.push_u64_le(n.aux_id)
+                w.push_i64_le(n.current)
+                w.push_i32_le(n.width)
+                w.push_i32_le(n.height)
+                push_str_u16(mut w, n.text)
+            },
+            .Icon => {
+                w.push_u64_le(n.key_hash)
+                w.push_i32_le(n.src_u)
+                w.push_i32_le(n.src_v)
+                w.push_i32_le(n.src_w)
+                w.push_i32_le(n.src_h)
+                w.push_i32_le(n.width)
+                w.push_i32_le(n.height)
+                w.push_u32_le(n.color0_argb)
+                push_str_u16(mut w, n.text)
+            },
+            .Progress => {
+                w.push_i64_le(n.current)
+                w.push_i64_le(n.max_val)
+                w.push_i32_le(n.width)
+                w.push_i32_le(n.height)
+                w.push_u32_le(n.color0_argb)
+                w.push_u32_le(n.color1_argb)
+                w.push_u32_le(n.color2_argb)
+                w.push_u32_le(n.color3_argb)
+                w.push_u8(n.flags)
+                w.push_u8(number_format_to_u8(n.num_fmt))
+                w.push_u8(alignment_to_u8(n.align))
+                push_str_u16(mut w, n.prefix)
+                push_str_u16(mut w, n.suffix)
+            },
+            .Tank => {
+                w.push_u64_le(n.key_hash)
+                w.push_i64_le(n.current)
+                w.push_i64_le(n.max_val)
+                w.push_i32_le(n.width)
+                w.push_i32_le(n.height)
+                w.push_u32_le(n.color0_argb)
+                w.push_u32_le(n.color1_argb)
+                w.push_u32_le(n.color2_argb)
+                w.push_u32_le(n.color3_argb)
+                w.push_u8(n.flags)
+                w.push_u8(number_format_to_u8(n.num_fmt))
+                w.push_u8(alignment_to_u8(n.align))
+                push_str_u16(mut w, n.text)
+                push_str_u16(mut w, n.prefix)
+                push_str_u16(mut w, n.suffix)
+            },
+            .Fluid => {
+                w.push_u64_le(n.key_hash)
+                w.push_i32_le(n.width)
+                w.push_i32_le(n.height)
+                w.push_u32_le(n.color0_argb)
+                push_str_u16(mut w, n.text)
+            },
+            .Entity => {
+                w.push_u64_le(n.key_hash)
+                w.push_u64_le(n.aux_id)
+                w.push_i32_le(n.width)
+                w.push_i32_le(n.height)
+                w.push_f32_le(n.scale)
+                push_str_u16(mut w, n.text)
+            },
+            .Padding => {
+                w.push_i32_le(n.width)
+                w.push_i32_le(n.height)
+            },
+        }
+        if w.len() > MAX_S2C_BYTES {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn dim_ok(v: i32, max_v: i32) -> bool {
+    v >= 0i32 && v <= max_v
+}
+
+priv fn decode_layout(mut r: prim.ByteReader) -> Option<LayoutStyle> {
+    let .Some(hb) = r.read_u8() else { return .None }
+    if hb > 1u8 { return .None }
+    let .Some(bc) = r.read_u32_le() else { return .None }
+    let .Some(ab) = r.read_u8() else { return .None }
+    let .Some(align) = alignment_from_u8(ab) else { return .None }
+    let .Some(sp) = r.read_i32_le() else { return .None }
+    let .Some(pt) = r.read_i32_le() else { return .None }
+    let .Some(pb) = r.read_i32_le() else { return .None }
+    let .Some(pl) = r.read_i32_le() else { return .None }
+    let .Some(pr) = r.read_i32_le() else { return .None }
+    if sp < -1i32 || sp > 256i32 || !dim_ok(pt, 256i32) || !dim_ok(pb, 256i32) || !dim_ok(pl, 256i32) || !dim_ok(pr, 256i32) {
+        return .None
+    }
+    .Some(LayoutStyle {
+        has_border: hb == 1u8,
+        border_color_argb: bc,
+        alignment: align,
+        spacing: sp,
+        pad_top: pt,
+        pad_bottom: pb,
+        pad_left: pl,
+        pad_right: pr,
+    })
+}
+
+priv fn decode_probe_info(mut r: prim.ByteReader) -> Option<Option<ProbeInfo>> {
+    let .Some(present) = r.read_u8() else { return .None }
+    if present == 0u8 {
+        return .Some(.None)
+    }
+    if present != 1u8 {
+        return .None
+    }
+    let .Some(cnt_u16) = r.read_u16_le() else { return .None }
+    let cnt: u64 = cnt_u16.to_u64()
+    if cnt == 0u64 || cnt > MAX_PROBE_ELEMENTS {
+        return .None
+    }
+    let info: ProbeInfo = ProbeInfo { nodes: Vec.with_capacity<ProbeNode>(cnt) }
+    let i: u64 = 0u64
+    while i < cnt {
+        let .Some(kb) = r.read_u8() else { return .None }
+        let .Some(kind) = element_kind_from_u8(kb) else { return .None }
+        let .Some(parent) = r.read_u32_le() else { return .None }
+        if i == 0u64 {
+            if parent != NODE_NONE || kind != .Vertical {
+                return .None
+            }
+        } else if parent == NODE_NONE || parent.to_u64() >= i {
+            return .None
+        }
+        let n: ProbeNode = probe_node_new(kind)
+        match kind {
+            .Vertical => {
+                let .Some(ls) = decode_layout(mut r) else { return .None }
+                n.layout = ls
+            },
+            .Horizontal => {
+                let .Some(ls) = decode_layout(mut r) else { return .None }
+                n.layout = ls
+            },
+            .Text => {
+                let .Some(t) = read_str_u16(mut r) else { return .None }
+                n.text = move t
+            },
+            .ItemLabel => {
+                let .Some(t) = read_str_u16(mut r) else { return .None }
+                n.text = move t
+            },
+            .Item => {
+                let .Some(kh) = r.read_u64_le() else { return .None }
+                let .Some(ax) = r.read_u64_le() else { return .None }
+                let .Some(cur) = r.read_i64_le() else { return .None }
+                let .Some(w) = r.read_i32_le() else { return .None }
+                let .Some(h) = r.read_i32_le() else { return .None }
+                let .Some(t) = read_str_u16(mut r) else { return .None }
+                if cur < 0i64 || !dim_ok(w, 256i32) || !dim_ok(h, 256i32) { return .None }
+                n.key_hash = kh
+                n.aux_id = ax
+                n.current = cur
+                n.width = w
+                n.height = h
+                n.text = move t
+            },
+            .Icon => {
+                let .Some(kh) = r.read_u64_le() else { return .None }
+                let .Some(su) = r.read_i32_le() else { return .None }
+                let .Some(sv) = r.read_i32_le() else { return .None }
+                let .Some(sw) = r.read_i32_le() else { return .None }
+                let .Some(sh) = r.read_i32_le() else { return .None }
+                let .Some(w) = r.read_i32_le() else { return .None }
+                let .Some(h) = r.read_i32_le() else { return .None }
+                let .Some(c0) = r.read_u32_le() else { return .None }
+                let .Some(t) = read_str_u16(mut r) else { return .None }
+                if !dim_ok(su, 2048i32) || !dim_ok(sv, 2048i32) || !dim_ok(sw, 2048i32) || !dim_ok(sh, 2048i32) || !dim_ok(w, 512i32) || !dim_ok(h, 512i32) {
+                    return .None
+                }
+                n.key_hash = kh
+                n.src_u = su
+                n.src_v = sv
+                n.src_w = sw
+                n.src_h = sh
+                n.width = w
+                n.height = h
+                n.color0_argb = c0
+                n.text = move t
+            },
+            .Progress => {
+                let .Some(cur) = r.read_i64_le() else { return .None }
+                let .Some(mx) = r.read_i64_le() else { return .None }
+                let .Some(w) = r.read_i32_le() else { return .None }
+                let .Some(h) = r.read_i32_le() else { return .None }
+                let .Some(c0) = r.read_u32_le() else { return .None }
+                let .Some(c1) = r.read_u32_le() else { return .None }
+                let .Some(c2) = r.read_u32_le() else { return .None }
+                let .Some(c3) = r.read_u32_le() else { return .None }
+                let .Some(fl) = r.read_u8() else { return .None }
+                let .Some(nfb) = r.read_u8() else { return .None }
+                let .Some(nf) = number_format_from_u8(nfb) else { return .None }
+                let .Some(ab) = r.read_u8() else { return .None }
+                let .Some(al) = alignment_from_u8(ab) else { return .None }
+                let .Some(pfx) = read_str_u16(mut r) else { return .None }
+                let .Some(sfx) = read_str_u16(mut r) else { return .None }
+                if !dim_ok(w, 1024i32) || !dim_ok(h, 256i32) || (fl & 0xF8u8) != 0u8 { return .None }
+                n.current = cur
+                n.max_val = mx
+                n.width = w
+                n.height = h
+                n.color0_argb = c0
+                n.color1_argb = c1
+                n.color2_argb = c2
+                n.color3_argb = c3
+                n.flags = fl
+                n.num_fmt = nf
+                n.align = al
+                n.prefix = move pfx
+                n.suffix = move sfx
+            },
+            .Tank => {
+                let .Some(kh) = r.read_u64_le() else { return .None }
+                let .Some(cur) = r.read_i64_le() else { return .None }
+                let .Some(mx) = r.read_i64_le() else { return .None }
+                let .Some(w) = r.read_i32_le() else { return .None }
+                let .Some(h) = r.read_i32_le() else { return .None }
+                let .Some(c0) = r.read_u32_le() else { return .None }
+                let .Some(c1) = r.read_u32_le() else { return .None }
+                let .Some(c2) = r.read_u32_le() else { return .None }
+                let .Some(c3) = r.read_u32_le() else { return .None }
+                let .Some(fl) = r.read_u8() else { return .None }
+                let .Some(nfb) = r.read_u8() else { return .None }
+                let .Some(nf) = number_format_from_u8(nfb) else { return .None }
+                let .Some(ab) = r.read_u8() else { return .None }
+                let .Some(al) = alignment_from_u8(ab) else { return .None }
+                let .Some(t) = read_str_u16(mut r) else { return .None }
+                let .Some(pfx) = read_str_u16(mut r) else { return .None }
+                let .Some(sfx) = read_str_u16(mut r) else { return .None }
+                if !dim_ok(w, 1024i32) || !dim_ok(h, 256i32) || (fl & 0xFEu8) != 0u8 { return .None }
+                n.key_hash = kh
+                n.current = cur
+                n.max_val = mx
+                n.width = w
+                n.height = h
+                n.color0_argb = c0
+                n.color1_argb = c1
+                n.color2_argb = c2
+                n.color3_argb = c3
+                n.flags = fl
+                n.num_fmt = nf
+                n.align = al
+                n.text = move t
+                n.prefix = move pfx
+                n.suffix = move sfx
+            },
+            .Fluid => {
+                let .Some(kh) = r.read_u64_le() else { return .None }
+                let .Some(w) = r.read_i32_le() else { return .None }
+                let .Some(h) = r.read_i32_le() else { return .None }
+                let .Some(c0) = r.read_u32_le() else { return .None }
+                let .Some(t) = read_str_u16(mut r) else { return .None }
+                if !dim_ok(w, 256i32) || !dim_ok(h, 256i32) { return .None }
+                n.key_hash = kh
+                n.width = w
+                n.height = h
+                n.color0_argb = c0
+                n.text = move t
+            },
+            .Entity => {
+                let .Some(kh) = r.read_u64_le() else { return .None }
+                let .Some(ax) = r.read_u64_le() else { return .None }
+                let .Some(w) = r.read_i32_le() else { return .None }
+                let .Some(h) = r.read_i32_le() else { return .None }
+                let .Some(sc) = r.read_f32_le() else { return .None }
+                let .Some(t) = read_str_u16(mut r) else { return .None }
+                if !dim_ok(w, 256i32) || !dim_ok(h, 256i32) || !std.f32.is_finite(sc) || sc <= 0.0f32 || sc > 16.0f32 {
+                    return .None
+                }
+                n.key_hash = kh
+                n.aux_id = ax
+                n.width = w
+                n.height = h
+                n.scale = sc
+                n.text = move t
+            },
+            .Padding => {
+                let .Some(w) = r.read_i32_le() else { return .None }
+                let .Some(h) = r.read_i32_le() else { return .None }
+                if !dim_ok(w, 512i32) || !dim_ok(h, 512i32) { return .None }
+                n.width = w
+                n.height = h
+            },
+        }
+        if i == 0u64 {
+            info.nodes.push(move n)
+        } else {
+            let added: u32 = probe_push_child(mut info, parent, move n)
+            if added == NODE_NONE {
+                return .None
+            }
+        }
+        i += 1u64
+    }
+    .Some(.Some(move info))
+}
+
+/// Encodes an `S2C_RETURN_INFO` packet (returns `.None` if it exceeds `MAX_S2C_BYTES`).
+pub fn encode_s2c_return_info(dim: i32, x: i32, y: i32, z: i32, info: Option<ProbeInfo>) -> Option<Vec<u8>> {
+    let w: prim.ByteWriter = prim.ByteWriter.with_capacity(256u64)
+    w.push_u8(PROTO_VERSION)
+    w.push_u8(PKT_S2C_RETURN_INFO)
+    w.push_i32_le(dim)
+    w.push_i32_le(x)
+    w.push_i32_le(y)
+    w.push_i32_le(z)
+    if !encode_probe_info_into(mut w, info) {
+        return .None
+    }
+    .Some(w.into_vec())
+}
+
+/// Encodes an `S2C_RETURN_ENTITY_INFO` packet (returns `.None` if it exceeds `MAX_S2C_BYTES`).
+pub fn encode_s2c_return_entity_info(entity_bits: u64, uuid_hi: u64, uuid_lo: u64, info: Option<ProbeInfo>) -> Option<Vec<u8>> {
+    let w: prim.ByteWriter = prim.ByteWriter.with_capacity(256u64)
+    w.push_u8(PROTO_VERSION)
+    w.push_u8(PKT_S2C_RETURN_ENTITY_INFO)
+    w.push_u64_le(entity_bits)
+    w.push_u64_le(uuid_hi)
+    w.push_u64_le(uuid_lo)
+    if !encode_probe_info_into(mut w, info) {
+        return .None
+    }
+    .Some(w.into_vec())
+}
+
+/// Encodes an `S2C_OPEN_GUI` packet (`GUI_CONFIG` or `GUI_NOTE`).
+pub fn encode_s2c_open_gui(gui: u8) -> Vec<u8> {
+    let w: prim.ByteWriter = prim.ByteWriter.with_capacity(3u64)
+    w.push_u8(PROTO_VERSION)
+    w.push_u8(PKT_S2C_OPEN_GUI)
+    w.push_u8(gui)
+    w.into_vec()
+}
+
+/// Encodes an `S2C_SERVER_POLICY` packet carrying authoritative `needsProbe`.
+pub fn encode_s2c_server_policy(needs_probe: u8) -> Vec<u8> {
+    let w: prim.ByteWriter = prim.ByteWriter.with_capacity(3u64)
+    w.push_u8(PROTO_VERSION)
+    w.push_u8(PKT_S2C_SERVER_POLICY)
+    w.push_u8(if needs_probe > 3u8 { PROBE_NEEDEDFOREXTENDED } else { needs_probe })
+    w.into_vec()
+}
+
+/// Decodes and strictly validates an inbound S2C packet. Returns `.None` on any error.
+pub fn decode_s2c(raw: [u8]) -> Option<S2cPacket> {
+    if raw.len() < 3u64 || raw.len() > MAX_S2C_BYTES {
+        return .None
+    }
+    let r: prim.ByteReader = prim.ByteReader.new(raw)
+    let .Some(ver) = r.read_u8() else { return .None }
+    if ver != PROTO_VERSION {
+        return .None
+    }
+    let .Some(tag) = r.read_u8() else { return .None }
+    if tag == PKT_S2C_RETURN_INFO {
+        let .Some(dim) = r.read_i32_le() else { return .None }
+        let .Some(x) = r.read_i32_le() else { return .None }
+        let .Some(y) = r.read_i32_le() else { return .None }
+        let .Some(z) = r.read_i32_le() else { return .None }
+        let .Some(info) = decode_probe_info(mut r) else { return .None }
+        if r.remaining() != 0u64 { return .None }
+        .Some(.ReturnInfo { dim, x, y, z, info: move info })
+    } else if tag == PKT_S2C_RETURN_ENTITY_INFO {
+        let .Some(entity_bits) = r.read_u64_le() else { return .None }
+        let .Some(uuid_hi) = r.read_u64_le() else { return .None }
+        let .Some(uuid_lo) = r.read_u64_le() else { return .None }
+        let .Some(info) = decode_probe_info(mut r) else { return .None }
+        if r.remaining() != 0u64 { return .None }
+        .Some(.ReturnEntityInfo { entity_bits, uuid_hi, uuid_lo, info: move info })
+    } else if tag == PKT_S2C_OPEN_GUI {
+        if raw.len() != 3u64 { return .None }
+        let .Some(gui) = r.read_u8() else { return .None }
+        if gui != GUI_CONFIG && gui != GUI_NOTE { return .None }
+        .Some(.OpenGui { gui })
+    } else if tag == PKT_S2C_SERVER_POLICY {
+        if raw.len() != 3u64 { return .None }
+        let .Some(np) = r.read_u8() else { return .None }
+        if np > 3u8 { return .None }
+        .Some(.ServerPolicy { needs_probe: np })
+    } else {
+        .None
+    }
+}
+
+/// Encodes the `playergotnote` UUID list as a `TOPN` v1 blob with an `xxh64` integrity trailer.
+pub fn encode_got_note_blob(uuids: [(u64, u64)]) -> Vec<u8> {
+    let n: u64 = if uuids.len() > SAVE_NOTE_MAX_PLAYERS { SAVE_NOTE_MAX_PLAYERS } else { uuids.len() }
+    let w: prim.ByteWriter = prim.ByteWriter.with_capacity(SAVE_NOTE_OVERHEAD + n * 16u64)
+    w.push_u32_le(SAVE_NOTE_MAGIC)
+    w.push_u32_le(SAVE_NOTE_VERSION)
+    w.push_u32_le(n.to_u32())
+    let i: u64 = 0u64
+    while i < n {
+        w.push_u64_le(uuids[i].0)
+        w.push_u64_le(uuids[i].1)
+        i += 1u64
+    }
+    let digest: u64 = std.hash.xxh64(w.as_bytes(), 0u64)
+    w.push_u64_le(digest)
+    w.into_vec()
+}
+
+/// Decodes and verifies a `TOPN` v1 `playergotnote` blob. Fails closed (`.None`)
+/// on wrong magic/version, truncation, trailing bytes, count overflow, or digest mismatch.
+pub fn decode_got_note_blob(raw: [u8]) -> Option<Vec<(u64, u64)>> {
+    if raw.len() < SAVE_NOTE_OVERHEAD {
+        return .None
+    }
+    let magic: u32 = wire.get_u32_le(raw, 0u64)
+    let ver: u32 = wire.get_u32_le(raw, 4u64)
+    let count: u64 = wire.get_u32_le(raw, 8u64).to_u64()
+    if magic != SAVE_NOTE_MAGIC || ver != SAVE_NOTE_VERSION || count > SAVE_NOTE_MAX_PLAYERS {
+        return .None
+    }
+    let body_len: u64 = 12u64 + count * 16u64
+    if raw.len() != body_len + 8u64 {
+        return .None
+    }
+    let want_digest: u64 = wire.get_u64_le(raw, body_len)
+    let got_digest: u64 = std.hash.xxh64(raw[0u64..body_len], 0u64)
+    if want_digest != got_digest {
+        return .None
+    }
+    let out: Vec<(u64, u64)> = Vec.with_capacity<(u64, u64)>(count)
+    let i: u64 = 0u64
+    while i < count {
+        let off: u64 = 12u64 + i * 16u64
+        let hi: u64 = wire.get_u64_le(raw, off)
+        let lo: u64 = wire.get_u64_le(raw, off + 8u64)
+        out.push((hi, lo))
+        i += 1u64
+    }
+    .Some(move out)
+}

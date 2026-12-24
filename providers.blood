@@ -1,0 +1,1170 @@
+namespace theoneprobe
+
+// Server-side block, container, PortBus, entity, and debug probe info providers,
+// plus pure, unit-tested builders for surfaces awaiting Marrow core primitives
+// (GAP-TOP-01, GAP-TOP-03, GAP-TOP-04, GAP-TOP-05).
+
+/// Maximum vanilla container slots scanned per face until `WorldRead.port_slot_count` lands (GAP-TOP-03).
+/// Covers double chests (54 slots) and all standard vanilla containers.
+pub const MAX_VANILLA_SCAN_SLOTS: u16 = 54u16
+
+/// A compacted item stack entry displayed by `ChestInfoTools`.
+pub struct CompactStack {
+    /// Canonical `xxh64` item hash.
+    pub item_hash: u64
+    /// Resolved `"ns:path"` item ID (may be empty if unknown).
+    pub item_id: str
+    /// Display name for detailed mode.
+    pub display_name: str
+    /// Interned component metadata ID (`META_ID_INVALID` never merges).
+    pub meta_id: u32
+    /// Total count (saturating `i64`).
+    pub count: i64
+}
+
+/// Optional extended entity snapshot (populated fully once GAP-TOP-01 lands;
+/// currently populated for `Player` entities and basic `EntityInfo` fields).
+pub struct EntityInspectData {
+    /// Whether the entity is a `Mob` (or `LivingEntity` with health).
+    pub is_living: bool
+    /// Whether the entity is a `Mob` (for upstream debug block).
+    pub is_mob: bool
+    /// Current health.
+    pub health: f32
+    /// Whether `max_health` is known from the host.
+    pub has_max_health: bool
+    /// Maximum health (valid when `has_max_health`).
+    pub max_health: f32
+    /// Armor points (`0` if none/unknown).
+    pub armor: i32
+    /// Absorption amount (debug).
+    pub absorption: f32
+    /// Whether `age` is valid (`AgeableMob`).
+    pub is_ageable: bool
+    /// `AgeableMob.getAge()` (negative while baby).
+    pub age: i32
+    /// Whether entity is `TamableAnimal`.
+    pub is_tamable: bool
+    /// Whether entity has an owner UUID.
+    pub has_owner: bool
+    /// Owner username if resolved (`""` shows `"Unknown owner"`).
+    pub owner_name: str
+    /// Whether horse stats are present.
+    pub has_horse_stats: bool
+    /// `Attributes.JUMP_STRENGTH`.
+    pub jump_strength: f64
+    /// `Attributes.MOVEMENT_SPEED`.
+    pub move_speed_attr: f64
+    /// Tamed wolf collar serialized name (`""` if not a tamed wolf).
+    pub collar_color: str
+    /// Whether entity is an `ItemFrame`.
+    pub is_item_frame: bool
+    /// `ItemFrame` item ID (`""` if empty).
+    pub frame_item_id: str
+    /// `ItemFrame` item hash.
+    pub frame_item_hash: u64
+    /// `ItemFrame` item hover name.
+    pub frame_item_name: str
+    /// `ItemFrame` item count.
+    pub frame_item_count: i64
+    /// `ItemFrame` rotation (`0..=7`).
+    pub frame_rotation: i32
+    /// Whether mob debug fields are populated.
+    pub has_mob_debug: bool
+    /// `LivingEntity.getNoActionTime()`.
+    pub no_action_time: i32
+    /// `LivingEntity.getSpeed()`.
+    pub ai_move_speed: f32
+    /// `LivingEntity.getLastHurtByMobTimestamp()`.
+    pub revenge_timer: i32
+    /// Active potion effects.
+    pub effects: Vec<EffectInspect>
+}
+
+/// One active mob/player potion effect for `DefaultProbeInfoEntityProvider`.
+pub struct EffectInspect {
+    /// Localized (or fallback) effect name.
+    pub name: str
+    /// Zero-based amplifier (`0` = I, `1` = II, ...).
+    pub amplifier: u32
+    /// Localized potency suffix (for example `"II"`), or `""` when `amplifier == 0`.
+    pub potency_label: str
+    /// Remaining duration in ticks (`< 0` or `32767` = infinite).
+    pub duration_ticks: i32
+    /// `true` for beneficial (`OK`), `false` for harmful (`ERROR`).
+    pub beneficial: bool
+    /// Whether `beneficial` is known from the host (when `false`, uses neutral `INFO`).
+    pub beneficial_known: bool
+}
+
+/// Creates an empty `EntityInspectData`.
+pub fn entity_inspect_empty() -> EntityInspectData {
+    EntityInspectData {
+        is_living: false,
+        is_mob: false,
+        health: 0.0f32,
+        has_max_health: false,
+        max_health: 0.0f32,
+        armor: 0i32,
+        absorption: 0.0f32,
+        is_ageable: false,
+        age: 0i32,
+        is_tamable: false,
+        has_owner: false,
+        owner_name: "",
+        has_horse_stats: false,
+        jump_strength: 0.0f64,
+        move_speed_attr: 0.0f64,
+        collar_color: "",
+        is_item_frame: false,
+        frame_item_id: "",
+        frame_item_hash: 0u64,
+        frame_item_name: "",
+        frame_item_count: 0i64,
+        frame_rotation: 0i32,
+        has_mob_debug: false,
+        no_action_time: 0i32,
+        ai_move_speed: 0.0f32,
+        revenge_timer: 0i32,
+        effects: Vec.new<EffectInspect>(),
+    }
+}
+
+/// Returns the opposite of a 3D face (`0..=5`), or `prim.FACE_NONE`.
+@budget(max_heap_allocs: 0)
+pub fn opposite_face(face: u8) -> u8 {
+    match face {
+        0u8 => 1u8,
+        1u8 => 0u8,
+        2u8 => 3u8,
+        3u8 => 2u8,
+        4u8 => 5u8,
+        5u8 => 4u8,
+        _ => prim.FACE_NONE,
+    }
+}
+
+/// Returns the `(dx, dy, dz)` unit step for face `0..=5`.
+@budget(max_heap_allocs: 0)
+pub fn face_step(face: u8) -> (i32, i32, i32) {
+    match face {
+        0u8 => (0i32, -1i32, 0i32),
+        1u8 => (0i32, 1i32, 0i32),
+        2u8 => (0i32, 0i32, -1i32),
+        3u8 => (0i32, 0i32, 1i32),
+        4u8 => (-1i32, 0i32, 0i32),
+        5u8 => (1i32, 0i32, 0i32),
+        _ => (0i32, 0i32, 0i32),
+    }
+}
+
+/// Queries `PortBus` for an endpoint registered ON `(dim, x, y, z)` at `target_face`
+/// (or `FACE_NONE`) by stepping 1 block out and calling `WorldRead.port_query_neighbor`
+/// back along `opposite_face(target_face)`.
+pub fn query_port_on_block(dim: i32, x: i32, y: i32, z: i32, target_face: u8, domain: u64) -> marrow.PortView needs { marrow.WorldRead } {
+    if target_face > 5u8 {
+        return marrow.port_view_empty()
+    }
+    let (dx, dy, dz): (i32, i32, i32) = face_step(target_face)
+    if (dx > 0i32 && x == std.i32.MAX) || (dx < 0i32 && x == std.i32.MIN)
+        || (dy > 0i32 && y == std.i32.MAX) || (dy < 0i32 && y == std.i32.MIN)
+        || (dz > 0i32 && z == std.i32.MAX) || (dz < 0i32 && z == std.i32.MIN)
+    {
+        return marrow.port_view_empty()
+    }
+    marrow.WorldRead.port_query_neighbor(dim, x + dx, y + dy, z + dz, opposite_face(target_face), domain)
+}
+
+/// Returns the first present `PortBus` endpoint on `(dim, x, y, z)` for `domain`,
+/// preferring `preferred_face` (if `0..=5`) and then scanning `0..=5`.
+pub fn find_best_port(dim: i32, x: i32, y: i32, z: i32, preferred_face: u8, domain: u64) -> marrow.PortView needs { marrow.WorldRead } {
+    if preferred_face <= 5u8 {
+        let pv: marrow.PortView = query_port_on_block(dim, x, y, z, preferred_face, domain)
+        if pv.present {
+            return pv
+        }
+    }
+    let f: u8 = 0u8
+    while f < 6u8 {
+        if f != preferred_face {
+            let pv: marrow.PortView = query_port_on_block(dim, x, y, z, f, domain)
+            if pv.present {
+                return pv
+            }
+        }
+        f += 1u8
+    }
+    marrow.port_view_empty()
+}
+
+// ---------------------------------------------------------------------------
+// Pure, reusable provider builders (matching upstream formatting exactly)
+// ---------------------------------------------------------------------------
+
+/// Appends the standard block header (icon + name + optional mod name).
+pub fn add_standard_block_header(
+    mut info: ProbeInfo,
+    cfg: TopConfig,
+    mode: ProbeMode,
+    display_name: str,
+    mod_name: str,
+    icon_item_id: str,
+    icon_item_hash: u64,
+) {
+    let show_mod: bool = should_show(mode, cfg.show_mod_name)
+    if icon_item_hash != 0u64 {
+        if show_mod {
+            let h: u32 = probe_add_horizontal(mut info, 0u32, layout_style_default())
+            let _: u32 = probe_add_item(mut info, h, icon_item_id, icon_item_hash, 1i64, 0u32, 20i32, 20i32)
+            let v: u32 = probe_add_vertical(mut info, h, layout_style_default())
+            let _: u32 = probe_add_item_label(mut info, v, display_name)
+            let _: u32 = probe_add_text(mut info, v, styled_text(.ModName, mod_name))
+        } else {
+            let h: u32 = probe_add_horizontal(mut info, 0u32, layout_style_centered(-1i32))
+            let _: u32 = probe_add_item(mut info, h, icon_item_id, icon_item_hash, 1i64, 0u32, 20i32, 20i32)
+            let _: u32 = probe_add_item_label(mut info, h, display_name)
+        }
+    } else {
+        let v: u32 = probe_add_vertical(mut info, 0u32, layout_style_default())
+        let _: u32 = probe_add_text(mut info, v, styled_text(.Name, display_name))
+        if show_mod {
+            let _: u32 = probe_add_text(mut info, v, styled_text(.ModName, mod_name))
+        }
+    }
+}
+
+/// Appends the standard liquid block header (fluid swatch + bucket icon + name + mod name).
+pub fn add_liquid_block_header(
+    mut info: ProbeInfo,
+    cfg: TopConfig,
+    mode: ProbeMode,
+    fluid_id: str,
+    fluid_name: str,
+    mod_name: str,
+    bucket_id: str,
+    tint_argb: u32,
+) {
+    let h: u32 = probe_add_horizontal(mut info, 0u32, layout_style_centered(-1i32))
+    let _: u32 = probe_add_fluid(mut info, h, fluid_id, std.hash.xxh64(fluid_id, 0u64), 16i32, 16i32, tint_argb)
+    if !bucket_id.is_empty() {
+        let _: u32 = probe_add_item(mut info, h, bucket_id, std.hash.xxh64(bucket_id, 0u64), 1i64, 0u32, 20i32, 20i32)
+    }
+    let v: u32 = probe_add_vertical(mut info, h, layout_style_default())
+    let _: u32 = probe_add_text(mut info, v, styled_text(.Name, fluid_name))
+    if should_show(mode, cfg.show_mod_name) {
+        let _: u32 = probe_add_text(mut info, v, styled_text(.ModName, mod_name))
+    }
+}
+
+/// Appends crop growth text (`"Fully grown"` or `"Growth: X%"`), matching upstream `showGrowthLevel`.
+pub fn add_growth_info(mut info: ProbeInfo, age: i32, max_age: i32) {
+    if max_age <= 0i32 || age < 0i32 {
+        return
+    }
+    if age >= max_age {
+        let _: u32 = probe_add_text(mut info, 0u32, styled_text(.Ok, "Fully grown"))
+    } else {
+        let pct: i32 = (age * 100i32) / max_age
+        let _: u32 = probe_add_text(mut info, 0u32, label_styled("Growth: ", .Warning, "${pct}%"))
+    }
+}
+
+/// Appends tool type and harvest tier text (`HarvestInfoTools.showHarvestLevel`).
+pub fn add_harvest_level_text(mut info: ProbeInfo, tools: str, levels: str) {
+    if !tools.is_empty() && !levels.is_empty() {
+        let _: u32 = probe_add_text(mut info, 0u32, label_info("Tools: ", "${tools} (level ${levels})"))
+    } else if !tools.is_empty() {
+        let _: u32 = probe_add_text(mut info, 0u32, label_info("Tools: ", tools))
+    } else if !levels.is_empty() {
+        let _: u32 = probe_add_text(mut info, 0u32, label_info("Level: ", levels))
+    }
+}
+
+/// Appends `"Harvestable"` or `"Not harvestable"` (`HarvestInfoTools.showCanBeHarvested`).
+pub fn add_can_be_harvested_text(mut info: ProbeInfo, harvestable: bool) {
+    if harvestable {
+        let _: u32 = probe_add_text(mut info, 0u32, styled_text(.Ok, "Harvestable"))
+    } else {
+        let _: u32 = probe_add_text(mut info, 0u32, styled_text(.Warning, "Not harvestable"))
+    }
+}
+
+/// Appends combined checkmark/X icon + tool/level (`HarvestInfoTools.showHarvestInfo`).
+pub fn add_harvest_info(mut info: ProbeInfo, cfg: TopConfig, harvestable: bool, tools: str, levels: str) {
+    let v: bool = cfg.harvest_style_vanilla
+    let offs: i32 = if v { 16i32 } else { 0i32 }
+    let dim: i32 = if v { 13i32 } else { 16i32 }
+    let bw: i32 = if v { 18i32 } else { 20i32 }
+    let bh: i32 = if v { 14i32 } else { 16i32 }
+    let tool_label: str = if tools.is_empty() { "No tool" } else { tools.clone() }
+    let h: u32 = probe_add_horizontal(mut info, 0u32, layout_style_centered(-1i32))
+    if harvestable {
+        let _: u32 = probe_add_icon(mut info, h, ICONS_SPRITE_PATH, 0i32, offs, dim, dim, bw, bh, 0xFFFF_FFFFu32)
+        let _: u32 = probe_add_text(mut info, h, styled_text(.Ok, tool_label))
+    } else {
+        let _: u32 = probe_add_icon(mut info, h, ICONS_SPRITE_PATH, 16i32, offs, dim, dim, bw, bh, 0xFFFF_FFFFu32)
+        if levels.is_empty() {
+            let _: u32 = probe_add_text(mut info, h, styled_text(.Warning, tool_label))
+        } else {
+            let _: u32 = probe_add_text(mut info, h, styled_text(.Warning, "${tool_label} (level ${levels})"))
+        }
+    }
+}
+
+/// Returns the musical pitch name for a Minecraft note block pitch `0..=24`.
+pub fn note_pitch_name(note: i32) -> str {
+    let n: i32 = std.num.clamp(note, 0i32, 24i32) % 12i32
+    match n {
+        0i32 => "F#",
+        1i32 => "G",
+        2i32 => "G#",
+        3i32 => "A",
+        4i32 => "A#",
+        5i32 => "B",
+        6i32 => "C",
+        7i32 => "C#",
+        8i32 => "D",
+        9i32 => "D#",
+        10i32 => "E",
+        _ => "F",
+    }
+}
+
+/// Appends note block info (`Note: <instrument> <pitch> (<note>)`).
+pub fn add_noteblock_info(mut info: ProbeInfo, instrument: str, note: i32) {
+    let n: i32 = std.num.clamp(note, 0i32, 24i32)
+    let pitch: str = note_pitch_name(n)
+    let h: u32 = probe_add_horizontal(mut info, 0u32, layout_style_centered(-1i32))
+    let _: u32 = probe_add_text(mut info, h, label_info("Note: ", "${instrument} ${pitch} (${n})"))
+}
+
+/// Appends redstone power row (redstone dust icon + `Power: N`).
+pub fn add_redstone_power_info(mut info: ProbeInfo, power: i32) {
+    if power <= 0i32 {
+        return
+    }
+    let h: u32 = probe_add_horizontal(mut info, 0u32, layout_style_centered(-1i32))
+    let _: u32 = probe_add_item(mut info, h, "minecraft:redstone", 0u64, 1i64, 0u32, 14i32, 14i32)
+    let _: u32 = probe_add_text(mut info, h, label_info("Power: ", "${power}"))
+}
+
+/// Appends lever, comparator, or repeater state info.
+pub fn add_lever_like_info(mut info: ProbeInfo, base_id: str, state_name: str) {
+    if base_id == "minecraft:lever" {
+        let powered: bool = (state_get_prop(state_name, "powered") ?? "false") == "true"
+        let h: u32 = probe_add_horizontal(mut info, 0u32, layout_style_centered(-1i32))
+        let _: u32 = probe_add_item(mut info, h, "minecraft:redstone", 0u64, 1i64, 0u32, 14i32, 14i32)
+        let _: u32 = probe_add_text(mut info, h, label_info("State: ", if powered { "On" } else { "Off" }))
+    } else if base_id == "minecraft:comparator" {
+        if state_get_prop(state_name, "mode") is .Some(cm) {
+            let _: u32 = probe_add_text(mut info, 0u32, label_info("Mode: ", cm))
+        }
+    } else if base_id == "minecraft:repeater" {
+        if state_get_prop(state_name, "delay") is .Some(d) {
+            let _: u32 = probe_add_text(mut info, 0u32, label_info("Delay: ", "${d} ticks"))
+        }
+        if (state_get_prop(state_name, "locked") ?? "false") == "true" {
+            let _: u32 = probe_add_text(mut info, 0u32, styled_text(.Info, "Locked"))
+        }
+    }
+}
+
+/// Appends brewing stand fuel and active brew time (ready for GAP-TOP-03).
+pub fn add_brewing_stand_info(mut info: ProbeInfo, fuel: i32, brew_time: i32) {
+    let h: u32 = probe_add_horizontal(mut info, 0u32, layout_style_centered(-1i32))
+    let _: u32 = probe_add_item(mut info, h, "minecraft:blaze_powder", 0u64, 1i64, 0u32, 16i32, 16i32)
+    let _: u32 = probe_add_text(mut info, h, label_info("Fuel: ", "${fuel}"))
+    if brew_time > 0i32 {
+        let _: u32 = probe_add_text(mut info, 0u32, label_info("Time: ", "${brew_time} ticks"))
+    }
+}
+
+/// Appends mob spawner entity name (ready for GAP-TOP-03).
+pub fn add_mob_spawner_info(mut info: ProbeInfo, mob_name: str) {
+    if mob_name.is_empty() {
+        return
+    }
+    let h: u32 = probe_add_horizontal(mut info, 0u32, layout_style_centered(-1i32))
+    let _: u32 = probe_add_text(mut info, h, label_info("Mob: ", mob_name))
+}
+
+/// Appends player skull owner name (ready for GAP-TOP-03).
+pub fn add_skull_info(mut info: ProbeInfo, owner_name: str) {
+    let shown: str = if owner_name.is_empty() { "???" } else { owner_name.clone() }
+    let h: u32 = probe_add_horizontal(mut info, 0u32, layout_style_centered(-1i32))
+    let _: u32 = probe_add_text(mut info, h, label_info("Player: ", shown))
+}
+
+/// Appends unresolved loot-table notice without triggering loot generation (ready for GAP-TOP-03).
+pub fn add_unresolved_loot_info(mut info: ProbeInfo, mode: ProbeMode, loot_table_id: str) {
+    let h: u32 = probe_add_horizontal(mut info, 0u32, layout_style_default())
+    if mode == .Debug && !loot_table_id.is_empty() {
+        let _: u32 = probe_add_text(mut info, h, "Loot table: ${loot_table_id}")
+    } else {
+        let _: u32 = probe_add_text(mut info, h, styled_text(.Warning, "Loot hasn't resolved yet!"))
+    }
+}
+
+/// Appends FE energy bar (`showRF == 1`) or text (`showRF == 2`).
+pub fn add_energy_info(mut info: ProbeInfo, cfg: TopConfig, energy: i64, max_energy: i64) {
+    let cur: i64 = if energy < 0i64 { 0i64 } else { energy }
+    let cap: i64 = if max_energy < 0i64 { 0i64 } else { max_energy }
+    if cfg.show_rf == 1u8 {
+        let ps: ProgressStyle = progress_style_default()
+        ps.suffix = "FE"
+        ps.filled_color_argb = cfg.rfbar_filled_color
+        ps.alt_filled_color_argb = cfg.rfbar_alt_filled_color
+        ps.border_color_argb = cfg.rfbar_border_color
+        ps.number_format = cfg.rf_format
+        let _: u32 = probe_add_progress(mut info, 0u32, cur, cap, ps)
+    } else if cfg.show_rf >= 2u8 {
+        let txt: str = format_number(cur, cfg.rf_format, "FE")
+        let _: u32 = probe_add_text(mut info, 0u32, styled_text(.Progress, "FE: ${txt}"))
+    }
+}
+
+/// Appends fluid or chemical tank info (`showTank` modes `1` fluid bar, `2` bar, `3` text).
+pub fn add_fluid_info(
+    mut info: ProbeInfo,
+    cfg: TopConfig,
+    fluid_id: str,
+    fluid_hash: u64,
+    fluid_name: str,
+    amount: i64,
+    capacity: i64,
+    is_chemical: bool,
+) {
+    if amount <= 0i64 || cfg.show_tank == 0u8 {
+        return
+    }
+    let cap: i64 = if capacity < amount { amount } else { capacity }
+    if cfg.show_tank == 1u8 {
+        let col: u32 = if fluid_id == "minecraft:lava" {
+            0xFFFF_8B1Bu32
+        } else if is_chemical {
+            0xFF38_C6A8u32
+        } else if fluid_id == "minecraft:water" {
+            0xFF3F_76E4u32
+        } else {
+            cfg.tankbar_filled_color
+        }
+        let alt: u32 = darken_argb(darken_argb(col))
+        let cur_s: str = format_number(amount, cfg.tank_format, "mB")
+        let max_s: str = format_number(cap, cfg.tank_format, "mB")
+        let ps: ProgressStyle = progress_style_default()
+        ps.width = 120i32
+        ps.number_format = .None
+        ps.border_color_argb = 0u32
+        ps.filled_color_argb = col
+        ps.alt_filled_color_argb = alt
+        ps.prefix = "${fluid_name}: "
+        ps.suffix = "${cur_s}/${max_s}"
+        let _: u32 = probe_add_tank(mut info, 0u32, fluid_id, fluid_hash, amount, cap, ps)
+    } else {
+        let lbl: str = if is_chemical { "Chemical: " } else { "Liquid: " }
+        let _: u32 = probe_add_text(mut info, 0u32, "{=n=}${lbl}{=i=}${fluid_name}")
+        if cfg.show_tank == 2u8 {
+            let ps: ProgressStyle = progress_style_default()
+            ps.suffix = "mB"
+            ps.filled_color_argb = if is_chemical { 0xFF28_9E86u32 } else { cfg.tankbar_filled_color }
+            ps.alt_filled_color_argb = if is_chemical { 0xFF12_4A3Fu32 } else { cfg.tankbar_alt_filled_color }
+            ps.border_color_argb = cfg.tankbar_border_color
+            ps.number_format = cfg.tank_format
+            let _: u32 = probe_add_progress(mut info, 0u32, amount, cap, ps)
+        } else {
+            let txt: str = format_number(amount, cfg.tank_format, "mB")
+            let _: u32 = probe_add_text(mut info, 0u32, styled_text(.Progress, txt))
+        }
+    }
+}
+
+/// Inserts a stack into `stacks`, merging equal `(item_hash, meta_id)` when `compact` is `true`
+/// and `meta_id != META_ID_INVALID` (so distinct un-interned component stacks never falsely merge).
+pub fn push_compact_stack(
+    mut stacks: Vec<CompactStack>,
+    item_hash: u64,
+    item_id: str,
+    display_name: str,
+    meta_id: u32,
+    count: i64,
+    compact: bool,
+) {
+    if item_hash == 0u64 || count <= 0i64 {
+        return
+    }
+    if compact && meta_id != META_ID_INVALID {
+        let i: u64 = 0u64
+        while i < stacks.len() {
+            if stacks[i].item_hash == item_hash && stacks[i].meta_id == meta_id {
+                let prev: i64 = stacks[i].count
+                let room: i64 = std.i64.MAX - prev
+                stacks[i].count = if count > room { std.i64.MAX } else { prev + count }
+                return
+            }
+            i += 1u64
+        }
+    }
+    if stacks.len() >= 128u64 {
+        return
+    }
+    stacks.push(CompactStack {
+        item_hash,
+        item_id: item_id.clone(),
+        display_name: display_name.clone(),
+        meta_id,
+        count,
+    })
+}
+
+/// Appends container contents in detailed (icon + name) or compact (10x4 grid) layout.
+pub fn add_chest_contents(mut info: ProbeInfo, cfg: TopConfig, stacks: [CompactStack], detailed: bool) {
+    if stacks.len() == 0u64 {
+        return
+    }
+    let vls: LayoutStyle = layout_style_bordered(cfg.chest_contents_border_color, if detailed { 2i32 } else { 0i32 })
+    if detailed { vls.pad_bottom = 1i32 }
+    let v: u32 = probe_add_vertical(mut info, 0u32, vls)
+    if detailed {
+        let i: u64 = 0u64
+        while i < stacks.len() {
+            let h: u32 = probe_add_horizontal(mut info, v, layout_style_centered(10i32))
+            let _: u32 = probe_add_item(mut info, h, stacks[i].item_id, stacks[i].item_hash, stacks[i].count, stacks[i].meta_id, 16i32, 16i32)
+            let _: u32 = probe_add_text(mut info, h, styled_text(.Info, stacks[i].display_name))
+            i += 1u64
+        }
+    } else {
+        let rows: i32 = 0i32
+        let cur_h: u32 = NODE_NONE
+        let i: u64 = 0u64
+        while i < stacks.len() {
+            if (i % 10u64) == 0u64 {
+                rows += 1i32
+                if rows > 4i32 {
+                    break
+                }
+                let ls: LayoutStyle = layout_style_default()
+                ls.spacing = 0i32
+                cur_h = probe_add_horizontal(mut info, v, ls)
+            }
+            if cur_h != NODE_NONE {
+                let _: u32 = probe_add_item(mut info, cur_h, stacks[i].item_id, stacks[i].item_hash, stacks[i].count, stacks[i].meta_id, 20i32, 20i32)
+            }
+            i += 1u64
+        }
+    }
+}
+
+/// Appends the mining break progress element (`showBreakProgress` 1 = bar, 2 = red text).
+pub fn add_break_progress(mut info: ProbeInfo, mode: u8, progress01: f32) {
+    if mode == 0u8 || !std.f32.is_finite(progress01) || progress01 <= 0.0f32 {
+        return
+    }
+    let clamped: f32 = if progress01 > 1.0f32 { 1.0f32 } else { progress01 }
+    let pct: i64 = std.f32.floor(clamped * 100.0f32).to_i64()
+    if mode == 2u8 {
+        let _: u32 = probe_add_text(mut info, 0u32, "\u{00A7}cProgress ${pct}%")
+    } else {
+        let ps: ProgressStyle = progress_style_default()
+        ps.prefix = "Progress "
+        ps.suffix = "%"
+        ps.width = 85i32
+        ps.border_color_argb = 0u32
+        ps.filled_color_argb = 0xFF99_0000u32
+        ps.alt_filled_color_argb = 0xFF55_0000u32
+        let _: u32 = probe_add_progress(mut info, 0u32, pct, 100i64, ps)
+    }
+}
+
+/// Computes horse jump height in blocks using upstream's exact cubic polynomial.
+@budget(max_heap_allocs: 0)
+pub fn horse_jump_height(jump_strength: f64) -> f64 {
+    let j: f64 = jump_strength
+    -0.1817584952f64 * j * j * j + 3.689713992f64 * j * j + 2.128599134f64 * j - 0.343930367f64
+}
+
+/// Appends standard entity header (3D entity slot + name + optional mod name).
+pub fn add_standard_entity_header(
+    mut info: ProbeInfo,
+    cfg: TopConfig,
+    mode: ProbeMode,
+    entity_type_id: str,
+    type_hash: u64,
+    entity_bits: u64,
+    display_name: str,
+    mod_name: str,
+) {
+    let show_mod: bool = should_show(mode, cfg.show_mod_name)
+    if show_mod {
+        let h: u32 = probe_add_horizontal(mut info, 0u32, layout_style_default())
+        let _: u32 = probe_add_entity(mut info, h, entity_type_id, type_hash, entity_bits, 25i32, 25i32, 1.0f32)
+        let v: u32 = probe_add_vertical(mut info, h, layout_style_default())
+        let _: u32 = probe_add_text(mut info, v, styled_text(.Name, display_name))
+        let _: u32 = probe_add_text(mut info, v, styled_text(.ModName, mod_name))
+    } else {
+        let h: u32 = probe_add_horizontal(mut info, 0u32, layout_style_centered(-1i32))
+        let _: u32 = probe_add_entity(mut info, h, entity_type_id, type_hash, entity_bits, 25i32, 25i32, 1.0f32)
+        let _: u32 = probe_add_text(mut info, h, styled_text(.Name, display_name))
+    }
+}
+
+/// Appends all `DefaultProbeInfoEntityProvider` and `DebugProbeInfoEntityProvider` rows
+/// from a populated `EntityInspectData`.
+pub fn add_entity_details(mut info: ProbeInfo, cfg: TopConfig, mode: ProbeMode, d: EntityInspectData) {
+    if d.is_living {
+        if should_show(mode, cfg.show_mob_health) {
+            let hp: i64 = if std.f32.is_finite(d.health) && d.health > 0.0f32 { d.health.to_i64() } else { 0i64 }
+            let mhp: i64 = if d.has_max_health && std.f32.is_finite(d.max_health) && d.max_health > 0.0f32 {
+                d.max_health.to_i64()
+            } else {
+                hp
+            }
+            let ps: ProgressStyle = progress_style_default()
+            ps.life_bar = true
+            ps.show_text = false
+            ps.width = 150i32
+            ps.height = 10i32
+            let _: u32 = probe_add_progress(mut info, 0u32, hp, mhp, ps)
+            if mode == .Extended {
+                if d.has_max_health {
+                    let _: u32 = probe_add_text(mut info, 0u32, label_info("Health: ", "${hp} / ${mhp}"))
+                } else {
+                    let _: u32 = probe_add_text(mut info, 0u32, label_info("Health: ", "${hp}"))
+                }
+            }
+            if d.armor > 0i32 {
+                let aps: ProgressStyle = progress_style_default()
+                aps.armor_bar = true
+                aps.show_text = false
+                aps.width = 80i32
+                aps.height = 10i32
+                let _: u32 = probe_add_progress(mut info, 0u32, d.armor.to_i64(), d.armor.to_i64(), aps)
+            }
+        }
+
+        if should_show(mode, cfg.show_mob_growth) && d.is_ageable && d.age < 0i32 {
+            let secs: i64 = (0i64 - d.age.to_i64()) / 20i64
+            let _: u32 = probe_add_text(mut info, 0u32, label_info("Growing time: ", "${secs}s"))
+        }
+
+        if should_show(mode, cfg.show_mob_potion_effects) && !d.effects.is_empty() {
+            let v: u32 = probe_add_vertical(mut info, 0u32, layout_style_bordered(0xFFFF_FFFFu32, 2i32))
+            let i: u64 = 0u64
+            while i < d.effects.len() {
+                let cls: TextStyleClass = if !d.effects[i].beneficial_known {
+                    .Info
+                } else if d.effects[i].beneficial {
+                    .Ok
+                } else {
+                    .Error
+                }
+                let line: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+                line.push_str(style_tag(cls))
+                line.push_str(d.effects[i].name)
+                if d.effects[i].amplifier > 0u32 && !d.effects[i].potency_label.is_empty() {
+                    line.push_byte(' ')
+                    line.push_str(d.effects[i].potency_label)
+                }
+                if d.effects[i].duration_ticks > 20i32 || d.effects[i].duration_ticks < 0i32 {
+                    line.push_str(" (")
+                    line.push_str(format_potion_duration(d.effects[i].duration_ticks))
+                    line.push_byte(')')
+                }
+                let _: u32 = probe_add_text(mut info, v, bytes_to_str_safe(line))
+                i += 1u64
+            }
+        }
+    } else if d.is_item_frame {
+        if d.frame_item_hash != 0u64 && d.frame_item_count > 0i64 {
+            let h: u32 = probe_add_horizontal(mut info, 0u32, layout_style_centered(10i32))
+            let _: u32 = probe_add_item(mut info, h, d.frame_item_id, d.frame_item_hash, d.frame_item_count, 0u32, 16i32, 16i32)
+            let _: u32 = probe_add_text(mut info, h, styled_text(.Info, d.frame_item_name))
+            if mode == .Extended {
+                let _: u32 = probe_add_text(mut info, 0u32, label_info("Rotation: ", "${d.frame_rotation}"))
+            }
+        } else {
+            let _: u32 = probe_add_text(mut info, 0u32, styled_text(.Label, "Empty"))
+        }
+    }
+
+    if should_show(mode, cfg.show_animal_owner_setting) {
+        if d.has_owner {
+            if d.owner_name.is_empty() {
+                let _: u32 = probe_add_text(mut info, 0u32, styled_text(.Warning, "Unknown owner"))
+            } else {
+                let _: u32 = probe_add_text(mut info, 0u32, label_info("Owned by: ", d.owner_name))
+            }
+        } else if d.is_tamable {
+            let _: u32 = probe_add_text(mut info, 0u32, styled_text(.Label, "Tameable"))
+        }
+    }
+
+    if should_show(mode, cfg.show_horse_stat_setting) && d.has_horse_stats {
+        let jh: f64 = horse_jump_height(d.jump_strength)
+        let _: u32 = probe_add_text(mut info, 0u32, label_info("Jump height: ", format_two_decimals(jh)))
+        let _: u32 = probe_add_text(mut info, 0u32, label_info("Speed: ", format_two_decimals(d.move_speed_attr)))
+    }
+
+    if cfg.show_collar_color && !d.collar_color.is_empty() {
+        let _: u32 = probe_add_text(mut info, 0u32, label_info("Collar: ", d.collar_color))
+    }
+
+    if mode == .Debug && cfg.show_debug_info && d.is_mob && d.has_mob_debug {
+        let dv: u32 = probe_add_vertical(mut info, 0u32, layout_style_bordered(0xFFFF_4444u32, 2i32))
+        let _: u32 = probe_add_text(mut info, dv, label_info("Tot armor: ", "${d.armor}"))
+        let _: u32 = probe_add_text(mut info, dv, label_info("Age: ", "${d.no_action_time}"))
+        let _: u32 = probe_add_text(mut info, dv, label_info("Absorption: ", format_two_decimals(d.absorption.to_f64())))
+        let _: u32 = probe_add_text(mut info, dv, label_info("AI Move Speed: ", format_two_decimals(d.ai_move_speed.to_f64())))
+        let _: u32 = probe_add_text(mut info, dv, label_info("Revenge Timer: ", "${d.revenge_timer}"))
+        if d.is_ageable {
+            let _: u32 = probe_add_text(mut info, dv, label_info("Growing Age: ", "${d.age}"))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Live SDK-backed block and entity providers (snapshot f2ab81b0)
+// ---------------------------------------------------------------------------
+
+priv fn collect_matching_tag_labels(tags: [TagLabel], block_hash: u64) -> str needs { marrow.Data } {
+    if block_hash == 0u64 || tags.len() == 0u64 {
+        return ""
+    }
+    let key: resource.ResourceKey = resource.key_from_bits(block_hash)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < tags.len() {
+        if marrow.Data.tag_has(tags[i].tag_hash, key) {
+            if out.len() > 0u64 {
+                out.push_byte(' ')
+            }
+            out.push_str(tags[i].label)
+        }
+        i += 1u64
+    }
+    bytes_to_str_safe(out)
+}
+
+priv fn collect_container_stacks(
+    cat: CatalogCache,
+    cfg: TopConfig,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    face: u8,
+    mut out: Vec<CompactStack>,
+) needs { marrow.WorldRead, marrow.Assets } {
+    // 1. Vanilla mirrored container via `WorldRead.port_slot_get` (already skips
+    //    unopened RandomizableContainer loot tables in Mc264Adapter without unpacking).
+    let query_face: u8 = if face <= 5u8 { face } else { prim.FACE_NONE }
+    let found_any: bool = false
+    let s: u16 = 0u16
+    while s < MAX_VANILLA_SCAN_SLOTS {
+        let sh: marrow.StackHandle = marrow.WorldRead.port_slot_get(dim, x, y, z, query_face, s)
+        if !stack_is_empty(sh) {
+            found_any = true
+            let ih: u64 = sh.key.bits
+            let iid: str = catalog_item_id(cat, ih)
+            let nm: str = resolve_item_name(cat, iid, ih)
+            let mid: u32 = (sh.aux_val & 0xFFFF_FFFFu64).to_u32()
+            push_compact_stack(mut out, ih, iid, nm, mid, sh.amount, cfg.compact_equal_stacks)
+        }
+        s += 1u16
+    }
+    // 2. If no vanilla container slot matched on `query_face`, check Marrow `PortBus` item endpoints.
+    if !found_any {
+        let seen_unsided: bool = false
+        let f: u8 = 0u8
+        while f < 6u8 {
+            let pv: marrow.PortView = query_port_on_block(dim, x, y, z, f, marrow.PORT_DOMAIN_ITEM)
+            if pv.present && pv.amount > 0i64 && pv.resource_hash != 0u64 {
+                if pv.face == prim.FACE_NONE {
+                    if seen_unsided {
+                        f += 1u8
+                        continue
+                    }
+                    seen_unsided = true
+                }
+                let iid: str = catalog_item_id(cat, pv.resource_hash)
+                let nm: str = resolve_item_name(cat, iid, pv.resource_hash)
+                push_compact_stack(mut out, pv.resource_hash, iid, nm, pv.meta_id, pv.amount, cfg.compact_equal_stacks)
+            }
+            f += 1u8
+        }
+    }
+}
+
+priv fn add_port_tanks(
+    mut info: ProbeInfo,
+    cat: CatalogCache,
+    cfg: TopConfig,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    domain: u64,
+    is_chemical: bool,
+) needs { marrow.WorldRead, marrow.Assets } {
+    let seen_unsided: bool = false
+    let seen_hashes: [u64; 6] = [0u64; 6]
+    let seen_n: u64 = 0u64
+    let f: u8 = 0u8
+    while f < 6u8 {
+        let pv: marrow.PortView = query_port_on_block(dim, x, y, z, f, domain)
+        if pv.present && pv.amount > 0i64 && pv.resource_hash != 0u64 {
+            let skip: bool = false
+            if pv.face == prim.FACE_NONE {
+                if seen_unsided { skip = true } else { seen_unsided = true }
+            } else {
+                let k: u64 = 0u64
+                while k < seen_n {
+                    if seen_hashes[k] == pv.resource_hash {
+                        skip = true
+                        break
+                    }
+                    k += 1u64
+                }
+            }
+            if !skip {
+                if seen_n < 6u64 {
+                    seen_hashes[seen_n] = pv.resource_hash
+                    seen_n += 1u64
+                }
+                let fid: str = catalog_fluid_id(cat, pv.resource_hash)
+                let fnm: str = resolve_fluid_name(cat, fid, pv.resource_hash)
+                add_fluid_info(mut info, cfg, fid, pv.resource_hash, fnm, pv.amount, pv.capacity, is_chemical)
+            }
+        }
+        f += 1u8
+    }
+}
+
+/// Builds the authoritative `ProbeInfo` for a loaded block at `(dim, x, y, z)`.
+/// Returns `.None` for air/unloaded/unknown empty blocks.
+pub fn build_block_probe_info(
+    mut cat: CatalogCache,
+    cfg: TopConfig,
+    player_id: u32,
+    mode: ProbeMode,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    face: u8,
+) -> Option<ProbeInfo> needs { marrow.Core, marrow.WorldRead, marrow.Data, marrow.Assets } {
+    catalog_ensure_loaded(mut cat)
+    let state: u32 = marrow.WorldRead.get_block(dim, x, y, z)
+    if state == 0u32 || state == marrow.BLOCK_UNLOADED {
+        return .None
+    }
+    let state_name: str = read_block_state_name(state)
+    if state_name.is_empty() {
+        return .None
+    }
+    let base_id: str = state_base_id(state_name)
+    if base_id == "minecraft:air" || base_id == "minecraft:cave_air" || base_id == "minecraft:void_air" {
+        return .None
+    }
+
+    let states_in: [u32; 1] = [state]
+    let facts_out: [marrow.BlockFacts; 1] = [marrow.block_facts_empty()]
+    let fn_cnt: u32 = marrow.WorldRead.block_facts(states_in, mut facts_out)
+    let facts: marrow.BlockFacts = if fn_cnt > 0u32 { facts_out[0u64] } else { marrow.block_facts_empty() }
+    let facts_known: bool = (facts.flags & marrow.BLOCK_KNOWN) != 0u32
+
+    let ns: str = id_namespace(base_id)
+    let mod_name: str = resolve_mod_name(ns)
+    let block_hash: u64 = std.hash.xxh64(base_id, 0u64)
+
+    let info: ProbeInfo = ProbeInfo.new()
+
+    // Standard header (liquid vs solid block).
+    let is_water: bool = base_id == "minecraft:water" || ((facts.flags & marrow.BLOCK_FLUID_WATER) != 0u32 && base_id == "minecraft:flowing_water")
+    let is_lava: bool = base_id == "minecraft:lava" || ((facts.flags & marrow.BLOCK_FLUID_LAVA) != 0u32 && base_id == "minecraft:flowing_lava")
+    if is_water {
+        let nm: str = resolve_fluid_name(cat, "minecraft:water", std.hash.xxh64("minecraft:water", 0u64))
+        add_liquid_block_header(mut info, cfg, mode, "minecraft:water", nm, mod_name, "minecraft:water_bucket", 0xFF3F_76E4u32)
+    } else if is_lava {
+        let nm: str = resolve_fluid_name(cat, "minecraft:lava", std.hash.xxh64("minecraft:lava", 0u64))
+        add_liquid_block_header(mut info, cfg, mode, "minecraft:lava", nm, mod_name, "minecraft:lava_bucket", 0xFFFF_8B1Bu32)
+    } else {
+        let disp: str = resolve_block_name(cat, base_id)
+        // Use the matching registered item icon when present; non-matching clone items
+        // (e.g. wheat -> wheat_seeds, redstone_wire -> redstone) await GAP-TOP-06.
+        let has_item: bool = catalog_has_item(cat, block_hash)
+        let icon_id: str = if has_item { base_id.clone() } else { "" }
+        let icon_hash: u64 = if has_item { block_hash } else { 0u64 }
+        add_standard_block_header(mut info, cfg, mode, disp, mod_name, icon_id, icon_hash)
+    }
+
+    // Crop growth (any block with an integer `age` property; maxAge probed dynamically).
+    if should_show(mode, cfg.show_crop_percentage) {
+        if state_get_prop(state_name, "age") is .Some(age_s) {
+            let age_opt: Option<i64> = try { .Some(std.num.parse_i64(age_s)?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+            if age_opt is .Some(age64) && age64 >= 0i64 && age64 <= 64i64 {
+                let age: i32 = age64.to_i32()
+                let max_age: i32 = discover_max_age(mut cat, base_id, state_name, age)
+                add_growth_info(mut info, age, max_age)
+            }
+        }
+    }
+
+    // Harvest tool/tier and harvestability.
+    let show_hl: bool = should_show(mode, cfg.show_harvest_level)
+    let show_ch: bool = should_show(mode, cfg.show_can_be_harvested)
+    if (show_hl || show_ch) && !is_water && !is_lava {
+        let tools: str = if show_hl { collect_matching_tag_labels(cfg.tooltype_tags.view_of(), block_hash) } else { "" }
+        let levels: str = if show_hl { collect_matching_tag_labels(cfg.harvestability_tags.view_of(), block_hash) } else { "" }
+        // Only assert harvestable/not-harvestable when exact from `BlockFacts` without
+        // guessing tool rules; `BLOCK_NEEDS_TOOL` with a held tool awaits GAP-TOP-04.
+        let mh: marrow.StackHandle = player_main_hand(player_id)
+        let known_harvest: Option<bool> = if !facts_known {
+            .None
+        } else if facts.hardness < 0.0f32 {
+            .Some(false)
+        } else if (facts.flags & marrow.BLOCK_NEEDS_TOOL) == 0u32 {
+            .Some(true)
+        } else if stack_is_empty(mh) || is_probe_in_hand(mh) {
+            .Some(false)
+        } else {
+            .None
+        }
+        if show_hl && show_ch {
+            if known_harvest is .Some(ok) {
+                add_harvest_info(mut info, cfg, ok, tools, levels)
+            } else {
+                add_harvest_level_text(mut info, tools, levels)
+            }
+        } else if show_hl {
+            add_harvest_level_text(mut info, tools, levels)
+        } else if show_ch && !is_probe_in_hand(mh) {
+            if known_harvest is .Some(ok) {
+                add_can_be_harvested_text(mut info, ok)
+            }
+        }
+    }
+
+    // Redstone power & lever/comparator/repeater.
+    let show_lever: bool = should_show(mode, cfg.show_lever_setting)
+    if should_show(mode, cfg.show_redstone) {
+        if !(show_lever && base_id == "minecraft:lever") {
+            let pwr: i32 = if base_id == "minecraft:redstone_wire" {
+                parse_i32_clamped(state_get_prop(state_name, "power") ?? "0", 0i32, 0i32, 15i32)
+            } else {
+                marrow.WorldRead.redstone_get(dim, x, y, z).to_i32()
+            }
+            add_redstone_power_info(mut info, pwr)
+        }
+    }
+    if show_lever {
+        add_lever_like_info(mut info, base_id, state_name)
+    }
+
+    // Container contents (vanilla mirrored containers + PortBus items).
+    let chest_mode: ConfigMode = cfg.show_chest_contents
+    if chest_mode == .Extended && str_list_contains(cfg.show_contents_without_sneaking.view_of(), base_id) {
+        chest_mode = .Normal
+    } else if chest_mode == .Normal && str_list_contains(cfg.dont_show_contents_unless_sneaking.view_of(), base_id) {
+        chest_mode = .Extended
+    }
+    if should_show(mode, chest_mode) {
+        let stacks: Vec<CompactStack> = Vec.new<CompactStack>()
+        collect_container_stacks(cat, cfg, dim, x, y, z, face, mut stacks)
+        if !stacks.is_empty() {
+            let detailed: bool = should_show(mode, cfg.show_chest_contents_detailed)
+                && stacks.len().to_i64() <= cfg.show_item_detail_threshold.to_i64()
+            add_chest_contents(mut info, cfg, stacks.view_of(), detailed)
+        }
+    }
+
+    // PortBus Energy (FE).
+    if cfg.show_rf > 0u8 {
+        let ep: marrow.PortView = find_best_port(dim, x, y, z, face, marrow.PORT_DOMAIN_ENERGY)
+        if ep.present && ep.capacity > 0i64 {
+            add_energy_info(mut info, cfg, ep.amount, ep.capacity)
+        }
+    }
+
+    // PortBus Fluids and Chemicals.
+    if should_show(mode, cfg.show_tank_setting) && cfg.show_tank > 0u8 {
+        add_port_tanks(mut info, cat, cfg, dim, x, y, z, marrow.PORT_DOMAIN_FLUID, false)
+        add_port_tanks(mut info, cat, cfg, dim, x, y, z, marrow.PORT_DOMAIN_CHEMICAL, true)
+    }
+
+    // Note block.
+    if should_show(mode, cfg.show_noteblock) && base_id == "minecraft:note_block" {
+        let inst: str = state_get_prop(state_name, "instrument") ?? "harp"
+        let note: i32 = parse_i32_clamped(state_get_prop(state_name, "note") ?? "0", 0i32, 0i32, 24i32)
+        add_noteblock_info(mut info, inst, note)
+    }
+
+    // Brewing stand, mob spawner, and skull block-entity reads await GAP-TOP-03.
+
+    // Debug provider (creative probe).
+    if mode == .Debug && cfg.show_debug_info {
+        let dv: u32 = probe_add_vertical(mut info, 0u32, layout_style_bordered(0xFFFF_4444u32, 2i32))
+        let _: u32 = probe_add_text(mut info, dv, label_info("Reg Name: ", base_id))
+        let _: u32 = probe_add_text(mut info, dv, label_info("Unlocname: ", make_desc_id("block", base_id)))
+        if facts_known {
+            let _: u32 = probe_add_text(mut info, dv, label_info("Hardness: ", format_two_decimals(facts.hardness.to_f64())))
+        }
+        let pwr: u8 = if base_id == "minecraft:redstone_wire" {
+            parse_i32_clamped(state_get_prop(state_name, "power") ?? "0", 0i32, 0i32, 15i32).to_u8()
+        } else {
+            marrow.WorldRead.redstone_get(dim, x, y, z)
+        }
+        let _: u32 = probe_add_text(mut info, dv, label_info("Power: ", "${pwr}"))
+        let (bl, sl): (u8, u8) = marrow.WorldRead.light_at(dim, x, y, z)
+        let _: u32 = probe_add_text(mut info, dv, label_info("Light: ", "${bl} (sky ${sl})"))
+        if (facts.flags & marrow.BLOCK_ENTITY) != 0u32 {
+            let _: u32 = probe_add_text(mut info, dv, label_info("TE: ", "present"))
+        }
+    }
+
+    .Some(move info)
+}
+
+priv fn read_entity_custom_name(eid: ai.EntityId) -> str needs { marrow.WorldRead } {
+    let buf: [u8; 256] = [0u8; 256]
+    let n: i64 = marrow.WorldRead.entity_custom_name(eid, mut buf)
+    if n <= 0i64 {
+        return ""
+    }
+    let len: u64 = if n.to_u64() <= 256u64 { n.to_u64() } else { 256u64 }
+    slice_to_str_safe(buf[0u64..len])
+}
+
+/// Builds the authoritative `ProbeInfo` for an entity, or `.None` if missing/blacklisted.
+pub fn build_entity_probe_info(
+    mut cat: CatalogCache,
+    cfg: TopConfig,
+    mode: ProbeMode,
+    eid: ai.EntityId,
+    einfo: marrow.EntityInfo,
+) -> Option<ProbeInfo> needs { marrow.Core, marrow.WorldRead, marrow.Data, marrow.Assets } {
+    catalog_ensure_loaded(mut cat)
+    let type_id: str = catalog_entity_id(cat, einfo.type_hash)
+    if !type_id.is_empty() && is_entity_blacklisted(cfg, type_id) {
+        return .None
+    }
+    let ns: str = if type_id.is_empty() { "minecraft" } else { id_namespace(type_id) }
+    let mod_name: str = resolve_mod_name(ns)
+
+    let is_player: bool = type_id == "minecraft:player"
+    let pid: u32 = (eid.bits & 0xFFFF_FFFFu64).to_u32()
+    let custom: str = read_entity_custom_name(eid)
+    let disp: str = if !custom.is_empty() {
+        custom
+    } else if is_player {
+        let pn: str = marrow.WorldRead.player_name(pid)
+        if !pn.is_empty() { pn } else { resolve_entity_type_name(type_id) }
+    } else if !type_id.is_empty() {
+        resolve_entity_type_name(type_id)
+    } else {
+        "Entity"
+    }
+
+    let info: ProbeInfo = ProbeInfo.new()
+    add_standard_entity_header(mut info, cfg, mode, type_id, einfo.type_hash, eid.bits, disp, mod_name)
+
+    let d: EntityInspectData = entity_inspect_empty()
+    if is_player {
+        if marrow.WorldRead.player_vitals(pid) is .Some(pv) {
+            d.is_living = true
+            d.health = pv.health
+            d.has_max_health = true
+            d.max_health = pv.max_health
+            d.armor = pv.armor.to_i32()
+            d.absorption = pv.absorption
+        }
+        let eff_buf: [marrow.ActiveEffect; 16] = [marrow.active_effect_empty(); 16]
+        let ec: u32 = marrow.WorldRead.player_effects(pid, mut eff_buf)
+        let i: u64 = 0u64
+        while i < ec.to_u64() && i < 16u64 {
+            let ef: marrow.ActiveEffect = eff_buf[i]
+            let ef_id: str = catalog_effect_id(cat, ef.effect_hash)
+            let ef_name: str = if !ef_id.is_empty() {
+                localize_key(make_desc_id("effect", ef_id)) ?? humanize_path_fallback(ef_id)
+            } else {
+                "Effect"
+            }
+            let pot: str = if ef.amplifier > 0u32 {
+                localize_key("potion.potency.${ef.amplifier}") ?? "${ef.amplifier + 1u32}"
+            } else {
+                ""
+            }
+            d.effects.push(EffectInspect {
+                name: move ef_name,
+                amplifier: ef.amplifier,
+                potency_label: move pot,
+                duration_ticks: ef.duration_ticks,
+                beneficial: true,
+                beneficial_known: false,
+            })
+            i += 1u64
+        }
+    } else if einfo.health > 0.0f32 {
+        d.is_living = true
+        d.health = einfo.health
+        // Mob max_health, armor, effects, age, owner, horse stats, wolf collar,
+        // item frame item/rotation, and debug fields await GAP-TOP-01.
+        if (einfo.flags & marrow.ENTITY_FLAG_TAMED) != 0u32 {
+            d.has_owner = true
+        }
+    }
+
+    add_entity_details(mut info, cfg, mode, d)
+    .Some(move info)
+}
+
+/// Builds the preliminary `"Waiting for server..."` block tooltip shown after `waitingForServerTimeout`.
+pub fn build_waiting_block_info(
+    mut cat: CatalogCache,
+    cfg: TopConfig,
+    mode: ProbeMode,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> ProbeInfo needs { marrow.Core, marrow.WorldRead, marrow.Data, marrow.Assets } {
+    catalog_ensure_loaded(mut cat)
+    let info: ProbeInfo = ProbeInfo.new()
+    let state: u32 = marrow.WorldRead.get_block(dim, x, y, z)
+    let sname: str = read_block_state_name(state)
+    if !sname.is_empty() {
+        let base_id: str = state_base_id(sname)
+        let bh: u64 = std.hash.xxh64(base_id, 0u64)
+        let has_item: bool = catalog_has_item(cat, bh)
+        add_standard_block_header(
+            mut info,
+            cfg,
+            mode,
+            resolve_block_name(cat, base_id),
+            resolve_mod_name(id_namespace(base_id)),
+            if has_item { base_id } else { "" },
+            if has_item { bh } else { 0u64 },
+        )
+    }
+    let _: u32 = probe_add_text(mut info, 0u32, styled_text(.Error, "Waiting for server..."))
+    info
+}
+
+/// Builds the preliminary `"Waiting for server..."` entity tooltip.
+pub fn build_waiting_entity_info(
+    mut cat: CatalogCache,
+    cfg: TopConfig,
+    mode: ProbeMode,
+    eid: ai.EntityId,
+) -> ProbeInfo needs { marrow.Core, marrow.WorldRead, marrow.Data, marrow.Assets } {
+    catalog_ensure_loaded(mut cat)
+    let info: ProbeInfo = ProbeInfo.new()
+    if marrow.WorldRead.entity_get(eid) is .Some(ei) {
+        let tid: str = catalog_entity_id(cat, ei.type_hash)
+        let custom: str = read_entity_custom_name(eid)
+        let disp: str = if !custom.is_empty() { custom } else if !tid.is_empty() { resolve_entity_type_name(tid) } else { "Entity" }
+        let mod_name: str = resolve_mod_name(if tid.is_empty() { "minecraft" } else { id_namespace(tid) })
+        add_standard_entity_header(mut info, cfg, mode, tid, ei.type_hash, eid.bits, disp, mod_name)
+    }
+    let _: u32 = probe_add_text(mut info, 0u32, styled_text(.Error, "Waiting for server..."))
+    info
+}
