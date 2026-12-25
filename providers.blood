@@ -1,31 +1,28 @@
 namespace theoneprobe
 
-// Server-side block, container, PortBus, entity, and debug probe info providers,
-// plus pure, unit-tested builders for surfaces awaiting Marrow core primitives
-// (GAP-TOP-01, GAP-TOP-03, GAP-TOP-04, GAP-TOP-05).
+// Server-side block, container, block-entity, PortBus, entity, and debug
+// probe info providers for The One Probe (unofficial Marrow port).
 
-/// Maximum vanilla container slots scanned per face until `WorldRead.port_slot_count` lands (GAP-TOP-03).
-/// Covers double chests (54 slots) and all standard vanilla containers.
-pub const MAX_VANILLA_SCAN_SLOTS: u16 = 54u16
+/// Upper bound on unsided vanilla container slots inspected in one probe call.
+pub const MAX_CONTAINER_SCAN_SLOTS: u32 = 256u32
 
-/// A compacted item stack entry displayed by `ChestInfoTools`.
+/// A compacted item stack entry displayed by the container contents provider.
 pub struct CompactStack {
     /// Canonical `xxh64` item hash.
     pub item_hash: u64
     /// Resolved `"ns:path"` item ID (may be empty if unknown).
     pub item_id: str
-    /// Display name for detailed mode.
+    /// Display/hover name for detailed mode (includes custom names and potions).
     pub display_name: str
-    /// Interned component metadata ID (`META_ID_INVALID` never merges).
+    /// Interned `MCP1` component metadata ID (`META_ID_INVALID` never merges).
     pub meta_id: u32
     /// Total count (saturating `i64`).
     pub count: i64
 }
 
-/// Optional extended entity snapshot (populated fully once GAP-TOP-01 lands;
-/// currently populated for `Player` entities and basic `EntityInfo` fields).
+/// Extended entity snapshot rendered by `add_entity_details`.
 pub struct EntityInspectData {
-    /// Whether the entity is a `Mob` (or `LivingEntity` with health).
+    /// Whether the entity is a `LivingEntity`.
     pub is_living: bool
     /// Whether the entity is a `Mob` (for upstream debug block).
     pub is_mob: bool
@@ -35,7 +32,7 @@ pub struct EntityInspectData {
     pub has_max_health: bool
     /// Maximum health (valid when `has_max_health`).
     pub max_health: f32
-    /// Armor points (`0` if none/unknown).
+    /// Armor points (`0` if none).
     pub armor: i32
     /// Absorption amount (debug).
     pub absorption: f32
@@ -43,19 +40,19 @@ pub struct EntityInspectData {
     pub is_ageable: bool
     /// `AgeableMob.getAge()` (negative while baby).
     pub age: i32
-    /// Whether entity is `TamableAnimal`.
+    /// Whether entity is a `TamableAnimal` (shows `"Tameable"` when unowned).
     pub is_tamable: bool
     /// Whether entity has an owner UUID.
     pub has_owner: bool
     /// Owner username if resolved (`""` shows `"Unknown owner"`).
     pub owner_name: str
-    /// Whether horse stats are present.
+    /// Whether horse stats are present (`AbstractHorse`).
     pub has_horse_stats: bool
     /// `Attributes.JUMP_STRENGTH`.
     pub jump_strength: f64
     /// `Attributes.MOVEMENT_SPEED`.
     pub move_speed_attr: f64
-    /// Tamed wolf collar serialized name (`""` if not a tamed wolf).
+    /// Tamed wolf/cat collar serialized name (`""` if absent).
     pub collar_color: str
     /// Whether entity is an `ItemFrame`.
     pub is_item_frame: bool
@@ -63,6 +60,8 @@ pub struct EntityInspectData {
     pub frame_item_id: str
     /// `ItemFrame` item hash.
     pub frame_item_hash: u64
+    /// `ItemFrame` item `meta_id`.
+    pub frame_item_meta: u32
     /// `ItemFrame` item hover name.
     pub frame_item_name: str
     /// `ItemFrame` item count.
@@ -83,7 +82,7 @@ pub struct EntityInspectData {
 
 /// One active mob/player potion effect for `DefaultProbeInfoEntityProvider`.
 pub struct EffectInspect {
-    /// Localized (or fallback) effect name.
+    /// Localized effect name.
     pub name: str
     /// Zero-based amplifier (`0` = I, `1` = II, ...).
     pub amplifier: u32
@@ -119,6 +118,7 @@ pub fn entity_inspect_empty() -> EntityInspectData {
         is_item_frame: false,
         frame_item_id: "",
         frame_item_hash: 0u64,
+        frame_item_meta: 0u32,
         frame_item_name: "",
         frame_item_count: 0i64,
         frame_rotation: 0i32,
@@ -158,7 +158,7 @@ pub fn face_step(face: u8) -> (i32, i32, i32) {
     }
 }
 
-/// Queries `PortBus` for an endpoint registered ON `(dim, x, y, z)` at `target_face`
+/// Queries `PortBus` for an endpoint registered on `(dim, x, y, z)` at `target_face`
 /// (or `FACE_NONE`) by stepping 1 block out and calling `WorldRead.port_query_neighbor`
 /// back along `opposite_face(target_face)`.
 pub fn query_port_on_block(dim: i32, x: i32, y: i32, z: i32, target_face: u8, domain: u64) -> marrow.PortView needs { marrow.WorldRead } {
@@ -198,7 +198,7 @@ pub fn find_best_port(dim: i32, x: i32, y: i32, z: i32, preferred_face: u8, doma
 }
 
 // ---------------------------------------------------------------------------
-// Pure, reusable provider builders (matching upstream formatting exactly)
+// Pure, reusable provider builders (matching upstream formatting)
 // ---------------------------------------------------------------------------
 
 /// Appends the standard block header (icon + name + optional mod name).
@@ -233,21 +233,25 @@ pub fn add_standard_block_header(
     }
 }
 
-/// Appends the standard liquid block header (fluid swatch + bucket icon + name + mod name).
+/// Appends the standard liquid block header (tinted fluid still-sprite + bucket icon + name + mod name).
 pub fn add_liquid_block_header(
     mut info: ProbeInfo,
     cfg: TopConfig,
     mode: ProbeMode,
     fluid_id: str,
+    fluid_hash: u64,
     fluid_name: str,
     mod_name: str,
     bucket_id: str,
+    bucket_hash: u64,
     tint_argb: u32,
 ) {
     let h: u32 = probe_add_horizontal(mut info, 0u32, layout_style_centered(-1i32))
-    let _: u32 = probe_add_fluid(mut info, h, fluid_id, std.hash.xxh64(fluid_id, 0u64), 16i32, 16i32, tint_argb)
-    if !bucket_id.is_empty() {
-        let _: u32 = probe_add_item(mut info, h, bucket_id, std.hash.xxh64(bucket_id, 0u64), 1i64, 0u32, 20i32, 20i32)
+    let fh: u64 = if fluid_hash != 0u64 { fluid_hash } else { std.hash.xxh64(fluid_id, 0u64) }
+    let _: u32 = probe_add_fluid(mut info, h, fluid_id, fh, 16i32, 16i32, tint_argb)
+    let bh: u64 = if bucket_hash != 0u64 { bucket_hash } else if !bucket_id.is_empty() { std.hash.xxh64(bucket_id, 0u64) } else { 0u64 }
+    if bh != 0u64 {
+        let _: u32 = probe_add_item(mut info, h, bucket_id, bh, 1i64, 0u32, 20i32, 20i32)
     }
     let v: u32 = probe_add_vertical(mut info, h, layout_style_default())
     let _: u32 = probe_add_text(mut info, v, styled_text(.Name, fluid_name))
@@ -369,7 +373,7 @@ pub fn add_lever_like_info(mut info: ProbeInfo, base_id: str, state_name: str) {
     }
 }
 
-/// Appends brewing stand fuel and active brew time (ready for GAP-TOP-03).
+/// Appends brewing stand fuel and active brew time.
 pub fn add_brewing_stand_info(mut info: ProbeInfo, fuel: i32, brew_time: i32) {
     let h: u32 = probe_add_horizontal(mut info, 0u32, layout_style_centered(-1i32))
     let _: u32 = probe_add_item(mut info, h, "minecraft:blaze_powder", 0u64, 1i64, 0u32, 16i32, 16i32)
@@ -379,7 +383,30 @@ pub fn add_brewing_stand_info(mut info: ProbeInfo, fuel: i32, brew_time: i32) {
     }
 }
 
-/// Appends mob spawner entity name (ready for GAP-TOP-03).
+/// Appends active furnace/smoker/blast-furnace cook and burn progress.
+pub fn add_furnace_info(mut info: ProbeInfo, lit_rem: i32, lit_total: i32, cook_spent: i32, cook_total: i32) {
+    if lit_rem <= 0i32 && cook_spent <= 0i32 {
+        return
+    }
+    if cook_total > 0i32 && cook_spent > 0i32 {
+        let pct: i64 = std.num.clamp((cook_spent.to_i64() * 100i64) / cook_total.to_i64(), 0i64, 100i64)
+        let ps: ProgressStyle = progress_style_default()
+        ps.width = 100i32
+        ps.prefix = "Cook "
+        ps.suffix = "%"
+        ps.border_color_argb = 0xFF55_5555u32
+        ps.filled_color_argb = 0xFFE6_8A00u32
+        ps.alt_filled_color_argb = 0xFF99_4D00u32
+        let _: u32 = probe_add_progress(mut info, 0u32, pct, 100i64, ps)
+    }
+    if lit_rem > 0i32 {
+        let secs: i32 = (lit_rem + 19i32) / 20i32
+        let _tot: i32 = lit_total
+        let _: u32 = probe_add_text(mut info, 0u32, label_info("Fuel: ", "${secs}s"))
+    }
+}
+
+/// Appends mob spawner entity name.
 pub fn add_mob_spawner_info(mut info: ProbeInfo, mob_name: str) {
     if mob_name.is_empty() {
         return
@@ -388,14 +415,36 @@ pub fn add_mob_spawner_info(mut info: ProbeInfo, mob_name: str) {
     let _: u32 = probe_add_text(mut info, h, label_info("Mob: ", mob_name))
 }
 
-/// Appends player skull owner name (ready for GAP-TOP-03).
+/// Appends player skull owner name.
 pub fn add_skull_info(mut info: ProbeInfo, owner_name: str) {
     let shown: str = if owner_name.is_empty() { "???" } else { owner_name.clone() }
     let h: u32 = probe_add_horizontal(mut info, 0u32, layout_style_centered(-1i32))
     let _: u32 = probe_add_text(mut info, h, label_info("Player: ", shown))
 }
 
-/// Appends unresolved loot-table notice without triggering loot generation (ready for GAP-TOP-03).
+/// Appends beehive/bee-nest occupant count, honey level, and sedation status.
+pub fn add_beehive_info(mut info: ProbeInfo, bees: i32, honey_level: i32, sedated: bool) {
+    let b: i32 = if bees < 0i32 { 0i32 } else { bees }
+    let hl: i32 = std.num.clamp(honey_level, 0i32, 5i32)
+    let _: u32 = probe_add_text(mut info, 0u32, label_info("Bees: ", "${b} / 3"))
+    let _: u32 = probe_add_text(mut info, 0u32, label_info("Honey: ", "${hl} / 5"))
+    if sedated {
+        let _: u32 = probe_add_text(mut info, 0u32, styled_text(.Ok, "Sedated"))
+    }
+}
+
+/// Appends jukebox inserted disc icon, name, and playing indicator.
+pub fn add_jukebox_info(mut info: ProbeInfo, disc_id: str, disc_hash: u64, disc_name: str, playing: bool) {
+    if disc_hash == 0u64 {
+        return
+    }
+    let h: u32 = probe_add_horizontal(mut info, 0u32, layout_style_centered(-1i32))
+    let _: u32 = probe_add_item(mut info, h, disc_id, disc_hash, 1i64, 0u32, 16i32, 16i32)
+    let txt: str = if playing { "${disc_name} (Playing)" } else { disc_name.clone() }
+    let _: u32 = probe_add_text(mut info, h, styled_text(.Info, txt))
+}
+
+/// Appends unresolved loot-table notice without triggering loot generation.
 pub fn add_unresolved_loot_info(mut info: ProbeInfo, mode: ProbeMode, loot_table_id: str) {
     let h: u32 = probe_add_horizontal(mut info, 0u32, layout_style_default())
     if mode == .Debug && !loot_table_id.is_empty() {
@@ -423,8 +472,9 @@ pub fn add_energy_info(mut info: ProbeInfo, cfg: TopConfig, energy: i64, max_ene
     }
 }
 
-/// Appends fluid or chemical tank info (`showTank` modes `1` fluid bar, `2` bar, `3` text).
-pub fn add_fluid_info(
+/// Appends fluid or chemical tank info (`showTank` modes `1` tiled fluid bar, `2` bar, `3` text).
+/// `sprite_tint_argb` comes from `Data.fluid_tint` (for example `0xFF3F76E4` water, `0xFFFFFFFF` lava).
+pub fn add_fluid_info_tinted(
     mut info: ProbeInfo,
     cfg: TopConfig,
     fluid_id: str,
@@ -433,30 +483,37 @@ pub fn add_fluid_info(
     amount: i64,
     capacity: i64,
     is_chemical: bool,
+    sprite_tint_argb: u32,
 ) {
     if amount <= 0i64 || cfg.show_tank == 0u8 {
         return
     }
     let cap: i64 = if capacity < amount { amount } else { capacity }
     if cfg.show_tank == 1u8 {
-        let col: u32 = if fluid_id == "minecraft:lava" {
+        let fallback_col: u32 = if fluid_id == "minecraft:lava" || fluid_id == "minecraft:flowing_lava" {
             0xFFFF_8B1Bu32
         } else if is_chemical {
             0xFF38_C6A8u32
-        } else if fluid_id == "minecraft:water" {
-            0xFF3F_76E4u32
+        } else if sprite_tint_argb != 0u32 && sprite_tint_argb != 0xFFFF_FFFFu32 {
+            sprite_tint_argb
         } else {
             cfg.tankbar_filled_color
         }
-        let alt: u32 = darken_argb(darken_argb(col))
+        let tint: u32 = if is_chemical {
+            fallback_col
+        } else if sprite_tint_argb != 0u32 {
+            sprite_tint_argb
+        } else {
+            0xFFFF_FFFFu32
+        }
         let cur_s: str = format_number(amount, cfg.tank_format, "mB")
         let max_s: str = format_number(cap, cfg.tank_format, "mB")
         let ps: ProgressStyle = progress_style_default()
         ps.width = 120i32
         ps.number_format = .None
-        ps.border_color_argb = 0u32
-        ps.filled_color_argb = col
-        ps.alt_filled_color_argb = alt
+        ps.border_color_argb = 0xFF55_5555u32
+        ps.filled_color_argb = tint
+        ps.alt_filled_color_argb = fallback_col
         ps.prefix = "${fluid_name}: "
         ps.suffix = "${cur_s}/${max_s}"
         let _: u32 = probe_add_tank(mut info, 0u32, fluid_id, fluid_hash, amount, cap, ps)
@@ -478,8 +535,27 @@ pub fn add_fluid_info(
     }
 }
 
+/// Appends fluid or chemical tank info using default sprite tint (`0xFF3F76E4` for water, `0xFFFFFFFF` otherwise).
+pub fn add_fluid_info(
+    mut info: ProbeInfo,
+    cfg: TopConfig,
+    fluid_id: str,
+    fluid_hash: u64,
+    fluid_name: str,
+    amount: i64,
+    capacity: i64,
+    is_chemical: bool,
+) {
+    let tint: u32 = if fluid_id == "minecraft:water" || fluid_id == "minecraft:flowing_water" {
+        0xFF3F_76E4u32
+    } else {
+        0xFFFF_FFFFu32
+    }
+    add_fluid_info_tinted(mut info, cfg, fluid_id, fluid_hash, fluid_name, amount, capacity, is_chemical, tint)
+}
+
 /// Inserts a stack into `stacks`, merging equal `(item_hash, meta_id)` when `compact` is `true`
-/// and `meta_id != META_ID_INVALID` (so distinct un-interned component stacks never falsely merge).
+/// and `meta_id != META_ID_INVALID` (so distinct component stacks never falsely merge).
 pub fn push_compact_stack(
     mut stacks: Vec<CompactStack>,
     item_hash: u64,
@@ -582,7 +658,7 @@ pub fn horse_jump_height(jump_strength: f64) -> f64 {
     -0.1817584952f64 * j * j * j + 3.689713992f64 * j * j + 2.128599134f64 * j - 0.343930367f64
 }
 
-/// Appends standard entity header (3D entity slot + name + optional mod name).
+/// Appends standard entity header (auto-fit 3D `Ui.entity` preview + name + optional mod name).
 pub fn add_standard_entity_header(
     mut info: ProbeInfo,
     cfg: TopConfig,
@@ -595,14 +671,14 @@ pub fn add_standard_entity_header(
 ) {
     let show_mod: bool = should_show(mode, cfg.show_mod_name)
     if show_mod {
-        let h: u32 = probe_add_horizontal(mut info, 0u32, layout_style_default())
-        let _: u32 = probe_add_entity(mut info, h, entity_type_id, type_hash, entity_bits, 25i32, 25i32, 1.0f32)
+        let h: u32 = probe_add_horizontal(mut info, 0u32, layout_style_centered(-1i32))
+        let _: u32 = probe_add_entity(mut info, h, entity_type_id, type_hash, entity_bits, 25i32, 25i32, 0.0f32)
         let v: u32 = probe_add_vertical(mut info, h, layout_style_default())
         let _: u32 = probe_add_text(mut info, v, styled_text(.Name, display_name))
         let _: u32 = probe_add_text(mut info, v, styled_text(.ModName, mod_name))
     } else {
         let h: u32 = probe_add_horizontal(mut info, 0u32, layout_style_centered(-1i32))
-        let _: u32 = probe_add_entity(mut info, h, entity_type_id, type_hash, entity_bits, 25i32, 25i32, 1.0f32)
+        let _: u32 = probe_add_entity(mut info, h, entity_type_id, type_hash, entity_bits, 25i32, 25i32, 0.0f32)
         let _: u32 = probe_add_text(mut info, h, styled_text(.Name, display_name))
     }
 }
@@ -676,7 +752,7 @@ pub fn add_entity_details(mut info: ProbeInfo, cfg: TopConfig, mode: ProbeMode, 
     } else if d.is_item_frame {
         if d.frame_item_hash != 0u64 && d.frame_item_count > 0i64 {
             let h: u32 = probe_add_horizontal(mut info, 0u32, layout_style_centered(10i32))
-            let _: u32 = probe_add_item(mut info, h, d.frame_item_id, d.frame_item_hash, d.frame_item_count, 0u32, 16i32, 16i32)
+            let _: u32 = probe_add_item(mut info, h, d.frame_item_id, d.frame_item_hash, d.frame_item_count, d.frame_item_meta, 16i32, 16i32)
             let _: u32 = probe_add_text(mut info, h, styled_text(.Info, d.frame_item_name))
             if mode == .Extended {
                 let _: u32 = probe_add_text(mut info, 0u32, label_info("Rotation: ", "${d.frame_rotation}"))
@@ -722,8 +798,26 @@ pub fn add_entity_details(mut info: ProbeInfo, cfg: TopConfig, mode: ProbeMode, 
 }
 
 // ---------------------------------------------------------------------------
-// Live SDK-backed block and entity providers (snapshot f2ab81b0)
+// Live SDK-backed block, container, block-entity, PortBus, and entity helpers
 // ---------------------------------------------------------------------------
+
+priv fn read_block_facts_one(state: u32) -> (marrow.BlockFacts, bool) needs { marrow.WorldRead } {
+    let states_in: [u32; 1] = [state]
+    let facts_out: [marrow.BlockFacts; 1] = [marrow.block_facts_empty()]
+    let cnt: u32 = marrow.WorldRead.block_facts(states_in, mut facts_out)
+    let f: marrow.BlockFacts = if cnt > 0u32 { facts_out[0u64] } else { marrow.block_facts_empty() }
+    (f, (f.flags & marrow.BLOCK_KNOWN) != 0u32)
+}
+
+priv fn read_block_class_name(state: u32) -> str needs { marrow.WorldRead } {
+    let buf: [u8; 128] = [0u8; 128]
+    let n: i64 = marrow.WorldRead.block_class_name(state, mut buf)
+    if n <= 0i64 {
+        return ""
+    }
+    let len: u64 = if n.to_u64() <= 128u64 { n.to_u64() } else { 128u64 }
+    slice_to_str_safe(buf[0u64..len])
+}
 
 priv fn collect_matching_tag_labels(tags: [TagLabel], block_hash: u64) -> str needs { marrow.Data } {
     if block_hash == 0u64 || tags.len() == 0u64 {
@@ -744,52 +838,197 @@ priv fn collect_matching_tag_labels(tags: [TagLabel], block_hash: u64) -> str ne
     bytes_to_str_safe(out)
 }
 
-priv fn collect_container_stacks(
+priv fn resolve_chest_mode(cfg: TopConfig, base_id: str, slot_count: u32) -> ConfigMode {
+    let cm: ConfigMode = cfg.show_chest_contents
+    if cm == .Extended {
+        if str_list_contains(cfg.show_contents_without_sneaking.view_of(), base_id) {
+            return .Normal
+        }
+        if cfg.show_small_chest_without_sneaking > 0i32
+            && slot_count > 0u32
+            && slot_count.to_i64() <= cfg.show_small_chest_without_sneaking.to_i64()
+        {
+            return .Normal
+        }
+    } else if cm == .Normal {
+        if str_list_contains(cfg.dont_show_contents_unless_sneaking.view_of(), base_id) {
+            return .Extended
+        }
+    }
+    cm
+}
+
+priv fn read_container_slot_hover_name(
+    cat: CatalogCache,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    slot: u16,
+    item_id: str,
+    item_hash: u64,
+    meta_id: u32,
+) -> str needs { marrow.WorldRead, marrow.Assets } {
+    let buf: [u8; 256] = [0u8; 256]
+    let n: i64 = marrow.WorldRead.container_slot_name(dim, x, y, z, slot, mut buf)
+    if n > 0i64 {
+        let len: u64 = if n.to_u64() <= 256u64 { n.to_u64() } else { 256u64 }
+        let sl: [u8] = buf[0u64..len]
+        if std.bytes.is_valid_utf8(sl) {
+            let s: str = slice_to_str_safe(sl)
+            if !s.is_empty() {
+                return s
+            }
+        }
+    }
+    resolve_stack_hover_name(cat, item_id, item_hash, meta_id)
+}
+
+priv fn add_container_or_port_items(
+    mut info: ProbeInfo,
     cat: CatalogCache,
     cfg: TopConfig,
+    player_id: u32,
+    mode: ProbeMode,
+    base_id: str,
     dim: i32,
     x: i32,
     y: i32,
     z: i32,
     face: u8,
-    mut out: Vec<CompactStack>,
 ) needs { marrow.WorldRead, marrow.Assets } {
-    // 1. Vanilla mirrored container via `WorldRead.port_slot_get` (already skips
-    //    unopened RandomizableContainer loot tables in Mc264Adapter without unpacking).
-    let query_face: u8 = if face <= 5u8 { face } else { prim.FACE_NONE }
-    let found_any: bool = false
-    let s: u16 = 0u16
-    while s < MAX_VANILLA_SCAN_SLOTS {
-        let sh: marrow.StackHandle = marrow.WorldRead.port_slot_get(dim, x, y, z, query_face, s)
-        if !stack_is_empty(sh) {
-            found_any = true
-            let ih: u64 = sh.key.bits
-            let iid: str = catalog_item_id(cat, ih)
-            let nm: str = resolve_item_name(cat, iid, ih)
-            let mid: u32 = (sh.aux_val & 0xFFFF_FFFFu64).to_u32()
-            push_compact_stack(mut out, ih, iid, nm, mid, sh.amount, cfg.compact_equal_stacks)
+    // 1. Vanilla container via `WorldRead.container_info` (never unpacks unopened loot tables,
+    //    checks lock silently without playing sound/chat, exposes exact unsided slot count).
+    let lt_buf: [u8; 256] = [0u8; 256]
+    if marrow.WorldRead.container_info(dim, x, y, z, player_id, mut lt_buf) is .Some(ci) {
+        if (ci.flags & marrow.CONTAINER_FLAG_HAS_LOOT_TABLE) != 0u32 {
+            let lt_len: u64 = if ci.loot_table_len.to_u64() <= 256u64 { ci.loot_table_len.to_u64() } else { 256u64 }
+            let lt_id: str = if lt_len > 0u64 { slice_to_str_safe(lt_buf[0u64..lt_len]) } else { "" }
+            add_unresolved_loot_info(mut info, mode, lt_id)
+            return
         }
-        s += 1u16
-    }
-    // 2. If no vanilla container slot matched on `query_face`, check Marrow `PortBus` item endpoints.
-    if !found_any {
-        let seen_unsided: bool = false
-        let f: u8 = 0u8
-        while f < 6u8 {
-            let pv: marrow.PortView = query_port_on_block(dim, x, y, z, f, marrow.PORT_DOMAIN_ITEM)
-            if pv.present && pv.amount > 0i64 && pv.resource_hash != 0u64 {
-                if pv.face == prim.FACE_NONE {
-                    if seen_unsided {
-                        f += 1u8
-                        continue
-                    }
-                    seen_unsided = true
-                }
-                let iid: str = catalog_item_id(cat, pv.resource_hash)
-                let nm: str = resolve_item_name(cat, iid, pv.resource_hash)
-                push_compact_stack(mut out, pv.resource_hash, iid, nm, pv.meta_id, pv.amount, cfg.compact_equal_stacks)
+        let chest_mode: ConfigMode = resolve_chest_mode(cfg, base_id, ci.slot_count)
+        if !should_show(mode, chest_mode) {
+            return
+        }
+        if (ci.flags & marrow.CONTAINER_FLAG_LOCKED) != 0u32
+            && (ci.flags & marrow.CONTAINER_FLAG_CAN_OPEN) == 0u32
+            && mode != .Debug
+        {
+            let _: u32 = probe_add_text(mut info, 0u32, styled_text(.Warning, "Locked"))
+            return
+        }
+        let limit: u32 = if ci.slot_count > MAX_CONTAINER_SCAN_SLOTS { MAX_CONTAINER_SCAN_SLOTS } else { ci.slot_count }
+        let stacks: Vec<CompactStack> = Vec.new<CompactStack>()
+        let s: u32 = 0u32
+        while s < limit {
+            let su: u16 = s.to_u16()
+            let sh: marrow.StackHandle = marrow.WorldRead.container_slot_get(dim, x, y, z, su)
+            if !stack_is_empty(sh) {
+                let ih: u64 = sh.key.bits
+                let iid: str = catalog_item_id(cat, ih)
+                let mid: u32 = (sh.aux_val & 0xFFFF_FFFFu64).to_u32()
+                let nm: str = read_container_slot_hover_name(cat, dim, x, y, z, su, iid, ih, mid)
+                push_compact_stack(mut stacks, ih, iid, nm, mid, sh.amount, cfg.compact_equal_stacks)
             }
-            f += 1u8
+            s += 1u32
+        }
+        if !stacks.is_empty() {
+            let detailed: bool = should_show(mode, cfg.show_chest_contents_detailed)
+                && stacks.len().to_i64() <= cfg.show_item_detail_threshold.to_i64()
+            add_chest_contents(mut info, cfg, stacks.view_of(), detailed)
+        }
+        return
+    }
+
+    // 2. Mirrored port slots (for example SimHost `storage_ports` or mirrored non-BE containers).
+    let qface: u8 = if face <= 5u8 { face } else { prim.FACE_NONE }
+    let mirror_cnt: u32 = marrow.WorldRead.port_slot_count(dim, x, y, z, qface)
+    if mirror_cnt > 0u32 {
+        let chest_mode: ConfigMode = resolve_chest_mode(cfg, base_id, mirror_cnt)
+        if !should_show(mode, chest_mode) {
+            return
+        }
+        let limit: u32 = if mirror_cnt > MAX_CONTAINER_SCAN_SLOTS { MAX_CONTAINER_SCAN_SLOTS } else { mirror_cnt }
+        let stacks: Vec<CompactStack> = Vec.new<CompactStack>()
+        let s: u32 = 0u32
+        while s < limit {
+            let sh: marrow.StackHandle = marrow.WorldRead.port_slot_get(dim, x, y, z, qface, s.to_u16())
+            if !stack_is_empty(sh) {
+                let ih: u64 = sh.key.bits
+                let iid: str = catalog_item_id(cat, ih)
+                let mid: u32 = (sh.aux_val & 0xFFFF_FFFFu64).to_u32()
+                let nm: str = resolve_stack_hover_name(cat, iid, ih, mid)
+                push_compact_stack(mut stacks, ih, iid, nm, mid, sh.amount, cfg.compact_equal_stacks)
+            }
+            s += 1u32
+        }
+        if !stacks.is_empty() {
+            let detailed: bool = should_show(mode, cfg.show_chest_contents_detailed)
+                && stacks.len().to_i64() <= cfg.show_item_detail_threshold.to_i64()
+            add_chest_contents(mut info, cfg, stacks.view_of(), detailed)
+        }
+        return
+    }
+
+    // 3. Marrow `PortBus` item endpoints (multi-slot / `.PortIo` dynamic first, then single-slot faces).
+    let page: [marrow.PortSlotView; 64] = [marrow.port_slot_view_empty(); 64]
+    let total_pb: u32 = marrow.WorldRead.port_slots_query(dim, x, y, z, qface, marrow.PORT_DOMAIN_ITEM, 0u32, mut page)
+    if total_pb > 0u32 {
+        let chest_mode: ConfigMode = resolve_chest_mode(cfg, base_id, total_pb)
+        if !should_show(mode, chest_mode) {
+            return
+        }
+        let stacks: Vec<CompactStack> = Vec.new<CompactStack>()
+        let n_read: u64 = if total_pb.to_u64() < 64u64 { total_pb.to_u64() } else { 64u64 }
+        let i: u64 = 0u64
+        while i < n_read {
+            let sv: marrow.PortSlotView = page[i]
+            if sv.resource_hash != 0u64 && sv.amount > 0i64 {
+                let iid: str = catalog_item_id(cat, sv.resource_hash)
+                let nm: str = resolve_stack_hover_name(cat, iid, sv.resource_hash, sv.meta_id)
+                push_compact_stack(mut stacks, sv.resource_hash, iid, nm, sv.meta_id, sv.amount, cfg.compact_equal_stacks)
+            }
+            i += 1u64
+        }
+        if !stacks.is_empty() {
+            let detailed: bool = should_show(mode, cfg.show_chest_contents_detailed)
+                && stacks.len().to_i64() <= cfg.show_item_detail_threshold.to_i64()
+            add_chest_contents(mut info, cfg, stacks.view_of(), detailed)
+        }
+        return
+    }
+
+    // Fallback scan of sided `PortBus` item endpoints when `qface` had none.
+    let stacks: Vec<CompactStack> = Vec.new<CompactStack>()
+    let seen_unsided: bool = false
+    let found_slots: u32 = 0u32
+    let f: u8 = 0u8
+    while f < 6u8 {
+        let pv: marrow.PortView = query_port_on_block(dim, x, y, z, f, marrow.PORT_DOMAIN_ITEM)
+        if pv.present {
+            if pv.face == prim.FACE_NONE {
+                if seen_unsided {
+                    f += 1u8
+                    continue
+                }
+                seen_unsided = true
+            }
+            found_slots += 1u32
+            if pv.amount > 0i64 && pv.resource_hash != 0u64 {
+                let iid: str = catalog_item_id(cat, pv.resource_hash)
+                let nm: str = resolve_stack_hover_name(cat, iid, pv.resource_hash, pv.meta_id)
+                push_compact_stack(mut stacks, pv.resource_hash, iid, nm, pv.meta_id, pv.amount, cfg.compact_equal_stacks)
+            }
+        }
+        f += 1u8
+    }
+    if found_slots > 0u32 && !stacks.is_empty() {
+        let chest_mode: ConfigMode = resolve_chest_mode(cfg, base_id, found_slots)
+        if should_show(mode, chest_mode) {
+            let detailed: bool = should_show(mode, cfg.show_chest_contents_detailed)
+                && stacks.len().to_i64() <= cfg.show_item_detail_threshold.to_i64()
+            add_chest_contents(mut info, cfg, stacks.view_of(), detailed)
         }
     }
 }
@@ -802,9 +1041,29 @@ priv fn add_port_tanks(
     x: i32,
     y: i32,
     z: i32,
+    preferred_face: u8,
     domain: u64,
     is_chemical: bool,
-) needs { marrow.WorldRead, marrow.Assets } {
+) needs { marrow.WorldRead, marrow.Data, marrow.Assets } {
+    let qface: u8 = if preferred_face <= 5u8 { preferred_face } else { prim.FACE_NONE }
+    let page: [marrow.PortSlotView; 16] = [marrow.port_slot_view_empty(); 16]
+    let total: u32 = marrow.WorldRead.port_slots_query(dim, x, y, z, qface, domain, 0u32, mut page)
+    if total > 0u32 {
+        let n: u64 = if total.to_u64() < 16u64 { total.to_u64() } else { 16u64 }
+        let i: u64 = 0u64
+        while i < n {
+            let sv: marrow.PortSlotView = page[i]
+            if sv.amount > 0i64 && sv.resource_hash != 0u64 {
+                let fid: str = catalog_fluid_id(cat, sv.resource_hash)
+                let fnm: str = resolve_fluid_name(cat, fid, sv.resource_hash)
+                let tint: u32 = if is_chemical { 0xFF38_C6A8u32 } else { resolve_fluid_tint_argb(sv.resource_hash) }
+                add_fluid_info_tinted(mut info, cfg, fid, sv.resource_hash, fnm, sv.amount, sv.capacity, is_chemical, tint)
+            }
+            i += 1u64
+        }
+        return
+    }
+
     let seen_unsided: bool = false
     let seen_hashes: [u64; 6] = [0u64; 6]
     let seen_n: u64 = 0u64
@@ -832,11 +1091,57 @@ priv fn add_port_tanks(
                 }
                 let fid: str = catalog_fluid_id(cat, pv.resource_hash)
                 let fnm: str = resolve_fluid_name(cat, fid, pv.resource_hash)
-                add_fluid_info(mut info, cfg, fid, pv.resource_hash, fnm, pv.amount, pv.capacity, is_chemical)
+                let tint: u32 = if is_chemical { 0xFF38_C6A8u32 } else { resolve_fluid_tint_argb(pv.resource_hash) }
+                add_fluid_info_tinted(mut info, cfg, fid, pv.resource_hash, fnm, pv.amount, pv.capacity, is_chemical, tint)
             }
         }
         f += 1u8
     }
+}
+
+priv fn is_liquid_block_state(
+    base_id: str,
+    state_name: str,
+    class_name: str,
+    bm_opt: Option<marrow.BlockMeta>,
+) -> bool {
+    if bm_opt is .Some(bm) {
+        if (bm.flags & marrow.BLOCK_META_HAS_FLUID) == 0u8 || bm.fluid_hash == 0u64 {
+            return false
+        }
+        if class_name == "LiquidBlock" {
+            return true
+        }
+        if bm.block_item_hash == 0u64
+            && bm.clone_item_hash == 0u64
+            && state_get_prop(state_name, "level").is_some()
+            && state_get_prop(state_name, "waterlogged").is_none()
+        {
+            return true
+        }
+        return false
+    }
+    base_id == "minecraft:water" || base_id == "minecraft:flowing_water"
+        || base_id == "minecraft:lava" || base_id == "minecraft:flowing_lava"
+}
+
+priv fn split_be_text(be: marrow.BlockEntityInfo, buf: [u8]) -> (str, str) {
+    let cap: u64 = buf.len()
+    let tlen: u64 = if be.type_id_len.to_u64() <= cap { be.type_id_len.to_u64() } else { cap }
+    let type_id: str = if tlen > 0u64 { slice_to_str_safe(buf[0u64..tlen]) } else { "" }
+    let detail: str = if (be.flags & marrow.BE_FLAG_HAS_DETAIL) != 0u32 && be.detail_len > 0u32 {
+        let dstart: u64 = be.type_id_len.to_u64() + 1u64
+        if dstart < cap {
+            let rem: u64 = cap - dstart
+            let dlen: u64 = if be.detail_len.to_u64() <= rem { be.detail_len.to_u64() } else { rem }
+            slice_to_str_safe(buf[dstart..dstart + dlen])
+        } else {
+            ""
+        }
+    } else {
+        ""
+    }
+    (type_id, detail)
 }
 
 /// Builds the authoritative `ProbeInfo` for a loaded block at `(dim, x, y, z)`.
@@ -866,35 +1171,97 @@ pub fn build_block_probe_info(
         return .None
     }
 
-    let states_in: [u32; 1] = [state]
-    let facts_out: [marrow.BlockFacts; 1] = [marrow.block_facts_empty()]
-    let fn_cnt: u32 = marrow.WorldRead.block_facts(states_in, mut facts_out)
-    let facts: marrow.BlockFacts = if fn_cnt > 0u32 { facts_out[0u64] } else { marrow.block_facts_empty() }
-    let facts_known: bool = (facts.flags & marrow.BLOCK_KNOWN) != 0u32
+    let (facts, facts_known): (marrow.BlockFacts, bool) = read_block_facts_one(state)
+    let bm_opt: Option<marrow.BlockMeta> = marrow.WorldRead.block_meta(state)
+    let class_name: str = read_block_class_name(state)
 
-    let ns: str = id_namespace(base_id)
-    let mod_name: str = resolve_mod_name(ns)
-    let block_hash: u64 = std.hash.xxh64(base_id, 0u64)
+    // Disguise InfestedBlock as its host block when `showSilverfish` is hidden and mode != DEBUG.
+    let disp_state: u32 = state
+    let disp_state_name: str = state_name.clone()
+    let disp_base_id: str = base_id.clone()
+    let disp_facts: marrow.BlockFacts = facts
+    let disp_facts_known: bool = facts_known
+    let disp_bm_opt: Option<marrow.BlockMeta> = bm_opt
+    if mode != .Debug && !should_show(mode, cfg.show_silverfish) {
+        if bm_opt is .Some(bm) {
+            let infested: bool = (bm.flags & marrow.BLOCK_META_INFESTED) != 0u8
+                || (facts.flags & marrow.BLOCK_INFESTED) != 0u32
+            if infested && bm.host_state_id != 0u32 && bm.host_state_id != state {
+                let hname: str = read_block_state_name(bm.host_state_id)
+                if !hname.is_empty() {
+                    disp_state = bm.host_state_id
+                    disp_base_id = state_base_id(hname)
+                    disp_state_name = move hname
+                    let (hf, hfk): (marrow.BlockFacts, bool) = read_block_facts_one(disp_state)
+                    disp_facts = hf
+                    disp_facts_known = hfk
+                    disp_bm_opt = marrow.WorldRead.block_meta(disp_state)
+                }
+            }
+        }
+    }
 
+    let mod_name: str = resolve_mod_name(id_namespace(disp_base_id))
+    let disp_block_hash: u64 = std.hash.xxh64(disp_base_id, 0u64)
     let info: ProbeInfo = ProbeInfo.new()
 
-    // Standard header (liquid vs solid block).
-    let is_water: bool = base_id == "minecraft:water" || ((facts.flags & marrow.BLOCK_FLUID_WATER) != 0u32 && base_id == "minecraft:flowing_water")
-    let is_lava: bool = base_id == "minecraft:lava" || ((facts.flags & marrow.BLOCK_FLUID_LAVA) != 0u32 && base_id == "minecraft:flowing_lava")
-    if is_water {
-        let nm: str = resolve_fluid_name(cat, "minecraft:water", std.hash.xxh64("minecraft:water", 0u64))
-        add_liquid_block_header(mut info, cfg, mode, "minecraft:water", nm, mod_name, "minecraft:water_bucket", 0xFF3F_76E4u32)
-    } else if is_lava {
-        let nm: str = resolve_fluid_name(cat, "minecraft:lava", std.hash.xxh64("minecraft:lava", 0u64))
-        add_liquid_block_header(mut info, cfg, mode, "minecraft:lava", nm, mod_name, "minecraft:lava_bucket", 0xFFFF_8B1Bu32)
+    // Standard header (liquid vs regular block with `getCloneItemStack` pick-block).
+    let is_liquid: bool = is_liquid_block_state(disp_base_id, disp_state_name, class_name, disp_bm_opt)
+    if is_liquid {
+        let fhash: u64 = match disp_bm_opt {
+            .Some(bm) => if bm.fluid_hash != 0u64 { bm.fluid_hash } else { disp_block_hash },
+            .None => disp_block_hash,
+        }
+        let fid_raw: str = catalog_fluid_id(cat, fhash)
+        let fid: str = if !fid_raw.is_empty() { fid_raw } else { disp_base_id.clone() }
+        let fname: str = resolve_fluid_name(cat, fid, fhash)
+        let bhash: u64 = match disp_bm_opt {
+            .Some(bm) => bm.fluid_bucket_hash,
+            .None => if fid == "minecraft:water" || fid == "minecraft:flowing_water" {
+                std.hash.xxh64("minecraft:water_bucket", 0u64)
+            } else if fid == "minecraft:lava" || fid == "minecraft:flowing_lava" {
+                std.hash.xxh64("minecraft:lava_bucket", 0u64)
+            } else {
+                0u64
+            },
+        }
+        let bid_raw: str = if bhash != 0u64 { catalog_item_id(cat, bhash) } else { "" }
+        let bid: str = if !bid_raw.is_empty() {
+            bid_raw
+        } else if bhash == std.hash.xxh64("minecraft:water_bucket", 0u64) {
+            "minecraft:water_bucket"
+        } else if bhash == std.hash.xxh64("minecraft:lava_bucket", 0u64) {
+            "minecraft:lava_bucket"
+        } else {
+            ""
+        }
+        let tint: u32 = resolve_fluid_tint_argb(fhash)
+        add_liquid_block_header(mut info, cfg, mode, fid, fhash, fname, mod_name, bid, bhash, tint)
     } else {
-        let disp: str = resolve_block_name(cat, base_id)
-        // Use the matching registered item icon when present; non-matching clone items
-        // (e.g. wheat -> wheat_seeds, redstone_wire -> redstone) await GAP-TOP-06.
-        let has_item: bool = catalog_has_item(cat, block_hash)
-        let icon_id: str = if has_item { base_id.clone() } else { "" }
-        let icon_hash: u64 = if has_item { block_hash } else { 0u64 }
-        add_standard_block_header(mut info, cfg, mode, disp, mod_name, icon_id, icon_hash)
+        let pick_hash: u64 = match disp_bm_opt {
+            .Some(bm) => if bm.clone_item_hash != 0u64 {
+                bm.clone_item_hash
+            } else if bm.block_item_hash != 0u64 {
+                bm.block_item_hash
+            } else if catalog_has_item(cat, disp_block_hash) {
+                disp_block_hash
+            } else {
+                0u64
+            },
+            .None => if catalog_has_item(cat, disp_block_hash) { disp_block_hash } else { 0u64 },
+        }
+        let pick_id: str = if pick_hash != 0u64 {
+            let found: str = catalog_item_id(cat, pick_hash)
+            if !found.is_empty() { found } else if pick_hash == disp_block_hash { disp_base_id.clone() } else { "" }
+        } else {
+            ""
+        }
+        let disp: str = if pick_hash != 0u64 && !pick_id.is_empty() {
+            resolve_item_name(cat, pick_id, pick_hash)
+        } else {
+            resolve_block_name(cat, disp_base_id)
+        }
+        add_standard_block_header(mut info, cfg, mode, disp, mod_name, pick_id, pick_hash)
     }
 
     // Crop growth (any block with an integer `age` property; maxAge probed dynamically).
@@ -909,20 +1276,21 @@ pub fn build_block_probe_info(
         }
     }
 
-    // Harvest tool/tier and harvestability.
+    // Harvest tool/tier and exact held-item harvestability via `WorldRead.block_tool_check`.
     let show_hl: bool = should_show(mode, cfg.show_harvest_level)
     let show_ch: bool = should_show(mode, cfg.show_can_be_harvested)
-    if (show_hl || show_ch) && !is_water && !is_lava {
-        let tools: str = if show_hl { collect_matching_tag_labels(cfg.tooltype_tags.view_of(), block_hash) } else { "" }
-        let levels: str = if show_hl { collect_matching_tag_labels(cfg.harvestability_tags.view_of(), block_hash) } else { "" }
-        // Only assert harvestable/not-harvestable when exact from `BlockFacts` without
-        // guessing tool rules; `BLOCK_NEEDS_TOOL` with a held tool awaits GAP-TOP-04.
+    if (show_hl || show_ch) && !is_liquid {
+        let tools: str = if show_hl { collect_matching_tag_labels(cfg.tooltype_tags.view_of(), disp_block_hash) } else { "" }
+        let levels: str = if show_hl { collect_matching_tag_labels(cfg.harvestability_tags.view_of(), disp_block_hash) } else { "" }
         let mh: marrow.StackHandle = player_main_hand(player_id)
-        let known_harvest: Option<bool> = if !facts_known {
-            .None
-        } else if facts.hardness < 0.0f32 {
+        let tc: u32 = marrow.WorldRead.block_tool_check(player_id, marrow.TOOL_SLOT_MAINHAND.to_u32(), disp_state)
+        let known_harvest: Option<bool> = if disp_facts_known && disp_facts.hardness < 0.0f32 {
             .Some(false)
-        } else if (facts.flags & marrow.BLOCK_NEEDS_TOOL) == 0u32 {
+        } else if (tc & marrow.TOOL_CHECK_KNOWN) != 0u32 {
+            .Some((tc & marrow.TOOL_CHECK_CAN_HARVEST) != 0u32)
+        } else if !disp_facts_known {
+            .None
+        } else if (disp_facts.flags & marrow.BLOCK_NEEDS_TOOL) == 0u32 {
             .Some(true)
         } else if stack_is_empty(mh) || is_probe_in_hand(mh) {
             .Some(false)
@@ -944,14 +1312,19 @@ pub fn build_block_probe_info(
         }
     }
 
-    // Redstone power & lever/comparator/repeater.
+    // Sided weak/strong redstone signal & lever/comparator/repeater.
     let show_lever: bool = should_show(mode, cfg.show_lever_setting)
+    let (rs_weak, rs_strong): (u8, u8) = if should_show(mode, cfg.show_redstone) || (mode == .Debug && cfg.show_debug_info) {
+        marrow.WorldRead.redstone_signal(dim, x, y, z, face)
+    } else {
+        (0u8, 0u8)
+    }
     if should_show(mode, cfg.show_redstone) {
         if !(show_lever && base_id == "minecraft:lever") {
             let pwr: i32 = if base_id == "minecraft:redstone_wire" {
                 parse_i32_clamped(state_get_prop(state_name, "power") ?? "0", 0i32, 0i32, 15i32)
             } else {
-                marrow.WorldRead.redstone_get(dim, x, y, z).to_i32()
+                rs_weak.to_i32()
             }
             add_redstone_power_info(mut info, pwr)
         }
@@ -960,22 +1333,8 @@ pub fn build_block_probe_info(
         add_lever_like_info(mut info, base_id, state_name)
     }
 
-    // Container contents (vanilla mirrored containers + PortBus items).
-    let chest_mode: ConfigMode = cfg.show_chest_contents
-    if chest_mode == .Extended && str_list_contains(cfg.show_contents_without_sneaking.view_of(), base_id) {
-        chest_mode = .Normal
-    } else if chest_mode == .Normal && str_list_contains(cfg.dont_show_contents_unless_sneaking.view_of(), base_id) {
-        chest_mode = .Extended
-    }
-    if should_show(mode, chest_mode) {
-        let stacks: Vec<CompactStack> = Vec.new<CompactStack>()
-        collect_container_stacks(cat, cfg, dim, x, y, z, face, mut stacks)
-        if !stacks.is_empty() {
-            let detailed: bool = should_show(mode, cfg.show_chest_contents_detailed)
-                && stacks.len().to_i64() <= cfg.show_item_detail_threshold.to_i64()
-            add_chest_contents(mut info, cfg, stacks.view_of(), detailed)
-        }
-    }
+    // Container contents (vanilla `container_info` + `PortBus` multi-slot/dynamic items).
+    add_container_or_port_items(mut info, cat, cfg, player_id, mode, base_id, dim, x, y, z, face)
 
     // PortBus Energy (FE).
     if cfg.show_rf > 0u8 {
@@ -987,8 +1346,47 @@ pub fn build_block_probe_info(
 
     // PortBus Fluids and Chemicals.
     if should_show(mode, cfg.show_tank_setting) && cfg.show_tank > 0u8 {
-        add_port_tanks(mut info, cat, cfg, dim, x, y, z, marrow.PORT_DOMAIN_FLUID, false)
-        add_port_tanks(mut info, cat, cfg, dim, x, y, z, marrow.PORT_DOMAIN_CHEMICAL, true)
+        add_port_tanks(mut info, cat, cfg, dim, x, y, z, face, marrow.PORT_DOMAIN_FLUID, false)
+        add_port_tanks(mut info, cat, cfg, dim, x, y, z, face, marrow.PORT_DOMAIN_CHEMICAL, true)
+    }
+
+    // Typed vanilla BlockEntity inspection (brewing stand, furnace, spawner, skull, beehive, jukebox).
+    let be_buf: [u8; 512] = [0u8; 512]
+    let be_opt: Option<marrow.BlockEntityInfo> = if !facts_known || (facts.flags & marrow.BLOCK_ENTITY) != 0u32 {
+        marrow.WorldRead.block_entity_info(dim, x, y, z, mut be_buf)
+    } else {
+        .None
+    }
+    let be_type_id: str = ""
+    if be_opt is .Some(be) {
+        let (tid, detail): (str, str) = split_be_text(be, be_buf)
+        be_type_id = move tid
+        if be.kind == marrow.BE_KIND_BREWING_STAND {
+            if should_show(mode, cfg.show_brew_stand_setting) {
+                add_brewing_stand_info(mut info, be.data[2u64], be.data[0u64])
+            }
+        } else if be.kind == marrow.BE_KIND_FURNACE {
+            add_furnace_info(mut info, be.data[0u64], be.data[1u64], be.data[2u64], be.data[3u64])
+        } else if be.kind == marrow.BE_KIND_SPAWNER {
+            if should_show(mode, cfg.show_mob_spawner_setting) {
+                let ent_id: str = if !detail.is_empty() { detail } else { catalog_entity_id(cat, be.extra_hash) }
+                if !ent_id.is_empty() {
+                    add_mob_spawner_info(mut info, resolve_entity_type_name(ent_id))
+                }
+            }
+        } else if be.kind == marrow.BE_KIND_SKULL {
+            if should_show(mode, cfg.show_skull_info) && (be.flags & marrow.BE_FLAG_HAS_DETAIL) != 0u32 && !detail.is_empty() {
+                add_skull_info(mut info, detail)
+            }
+        } else if be.kind == marrow.BE_KIND_BEEHIVE {
+            add_beehive_info(mut info, be.data[0u64], be.data[1u64], be.data[2u64] != 0i32)
+        } else if be.kind == marrow.BE_KIND_JUKEBOX {
+            if be.data[0u64] > 0i32 && be.extra_hash != 0u64 {
+                let did: str = catalog_item_id(cat, be.extra_hash)
+                let dnm: str = resolve_stack_hover_name(cat, did, be.extra_hash, be.extra_meta_id)
+                add_jukebox_info(mut info, did, be.extra_hash, dnm, be.data[1u64] != 0i32)
+            }
+        }
     }
 
     // Note block.
@@ -998,26 +1396,25 @@ pub fn build_block_probe_info(
         add_noteblock_info(mut info, inst, note)
     }
 
-    // Brewing stand, mob spawner, and skull block-entity reads await GAP-TOP-03.
-
-    // Debug provider (creative probe).
+    // Debug provider (creative probe; exact upstream fields).
     if mode == .Debug && cfg.show_debug_info {
         let dv: u32 = probe_add_vertical(mut info, 0u32, layout_style_bordered(0xFFFF_4444u32, 2i32))
         let _: u32 = probe_add_text(mut info, dv, label_info("Reg Name: ", base_id))
         let _: u32 = probe_add_text(mut info, dv, label_info("Unlocname: ", make_desc_id("block", base_id)))
+        if !class_name.is_empty() {
+            let _: u32 = probe_add_text(mut info, dv, label_info("Class: ", class_name))
+        }
         if facts_known {
             let _: u32 = probe_add_text(mut info, dv, label_info("Hardness: ", format_two_decimals(facts.hardness.to_f64())))
         }
-        let pwr: u8 = if base_id == "minecraft:redstone_wire" {
-            parse_i32_clamped(state_get_prop(state_name, "power") ?? "0", 0i32, 0i32, 15i32).to_u8()
-        } else {
-            marrow.WorldRead.redstone_get(dim, x, y, z)
+        let _: u32 = probe_add_text(mut info, dv, "{=l=}Power W: {=i=}${rs_weak}{=l=}, S: {=i=}${rs_strong}")
+        let light_emit: u8 = match bm_opt {
+            .Some(bm) => bm.light_emission,
+            .None => 0u8,
         }
-        let _: u32 = probe_add_text(mut info, dv, label_info("Power: ", "${pwr}"))
-        let (bl, sl): (u8, u8) = marrow.WorldRead.light_at(dim, x, y, z)
-        let _: u32 = probe_add_text(mut info, dv, label_info("Light: ", "${bl} (sky ${sl})"))
-        if (facts.flags & marrow.BLOCK_ENTITY) != 0u32 {
-            let _: u32 = probe_add_text(mut info, dv, label_info("TE: ", "present"))
+        let _: u32 = probe_add_text(mut info, dv, label_info("Light: ", "${light_emit}"))
+        if !be_type_id.is_empty() {
+            let _: u32 = probe_add_text(mut info, dv, label_info("TE: ", be_type_id))
         }
     }
 
@@ -1032,6 +1429,42 @@ priv fn read_entity_custom_name(eid: ai.EntityId) -> str needs { marrow.WorldRea
     }
     let len: u64 = if n.to_u64() <= 256u64 { n.to_u64() } else { 256u64 }
     slice_to_str_safe(buf[0u64..len])
+}
+
+priv fn read_entity_display_name(eid: ai.EntityId) -> str needs { marrow.WorldRead } {
+    let buf: [u8; 256] = [0u8; 256]
+    let n: i64 = marrow.WorldRead.entity_display_name(eid, mut buf)
+    if n <= 0i64 {
+        return ""
+    }
+    let len: u64 = if n.to_u64() <= 256u64 { n.to_u64() } else { 256u64 }
+    slice_to_str_safe(buf[0u64..len])
+}
+
+priv fn read_username_for_uuid(hi: u64, lo: u64) -> str needs { marrow.WorldRead } {
+    if hi == 0u64 && lo == 0u64 {
+        return ""
+    }
+    let buf: [u8; 64] = [0u8; 64]
+    let n: i64 = marrow.WorldRead.username_for_uuid(hi, lo, mut buf)
+    if n <= 0i64 {
+        return ""
+    }
+    let len: u64 = if n.to_u64() <= 64u64 { n.to_u64() } else { 64u64 }
+    slice_to_str_safe(buf[0u64..len])
+}
+
+priv fn resolve_potency_label(amp: u32) -> str needs { marrow.Assets } {
+    if amp == 0u32 {
+        return ""
+    }
+    if localize_key("potion.potency.${amp}") is .Some(loc) {
+        let t: str = loc.trim()
+        if !t.is_empty() {
+            return t
+        }
+    }
+    "${amp + 1u32}"
 }
 
 /// Builds the authoritative `ProbeInfo` for an entity, or `.None` if missing/blacklisted.
@@ -1052,23 +1485,101 @@ pub fn build_entity_probe_info(
 
     let is_player: bool = type_id == "minecraft:player"
     let pid: u32 = (eid.bits & 0xFFFF_FFFFu64).to_u32()
-    let custom: str = read_entity_custom_name(eid)
-    let disp: str = if !custom.is_empty() {
-        custom
-    } else if is_player {
-        let pn: str = marrow.WorldRead.player_name(pid)
-        if !pn.is_empty() { pn } else { resolve_entity_type_name(type_id) }
-    } else if !type_id.is_empty() {
-        resolve_entity_type_name(type_id)
+    let live_name: str = read_entity_display_name(eid)
+    let disp: str = if !live_name.is_empty() {
+        live_name
     } else {
-        "Entity"
+        let custom: str = read_entity_custom_name(eid)
+        if !custom.is_empty() {
+            custom
+        } else if is_player {
+            let pn: str = marrow.WorldRead.player_name(pid)
+            if !pn.is_empty() { pn } else { resolve_entity_type_name(type_id) }
+        } else if !type_id.is_empty() {
+            resolve_entity_type_name(type_id)
+        } else {
+            "Entity"
+        }
     }
 
     let info: ProbeInfo = ProbeInfo.new()
     add_standard_entity_header(mut info, cfg, mode, type_id, einfo.type_hash, eid.bits, disp, mod_name)
 
     let d: EntityInspectData = entity_inspect_empty()
-    if is_player {
+    if marrow.WorldRead.entity_details(eid) is .Some(ed) {
+        let is_living: bool = (ed.flags & marrow.ED_FLAG_LIVING) != 0u32
+        let is_mob: bool = (ed.flags & marrow.ED_FLAG_MOB) != 0u32
+        let is_horse: bool = (ed.flags & marrow.ED_FLAG_HAS_HORSE_STATS) != 0u32
+        d.is_living = is_living
+        d.is_mob = is_mob
+        d.health = ed.health
+        d.has_max_health = is_living && ed.max_health > 0.0f32
+        d.max_health = ed.max_health
+        d.armor = ed.armor.to_i32()
+        d.absorption = ed.absorption
+        d.is_ageable = (ed.flags & marrow.ED_FLAG_AGEABLE) != 0u32
+        d.age = ed.age
+        // Match upstream: show "Tameable" for untamed TamableAnimal (not AbstractHorse).
+        d.is_tamable = (ed.flags & marrow.ED_FLAG_TAMABLE) != 0u32 && !is_horse
+        if (ed.flags & marrow.ED_FLAG_HAS_OWNER) != 0u32 {
+            d.has_owner = true
+            d.owner_name = read_username_for_uuid(ed.owner_uuid_hi, ed.owner_uuid_lo)
+        }
+        if is_horse {
+            d.has_horse_stats = true
+            d.jump_strength = ed.jump_strength
+            d.move_speed_attr = ed.attr_speed
+        }
+        if (ed.flags & marrow.ED_FLAG_HAS_COLLAR) != 0u32 && ed.collar_color != marrow.ED_NONE_U8 {
+            d.collar_color = dye_color_name(ed.collar_color)
+        }
+        if (ed.flags & marrow.ED_FLAG_IS_ITEM_FRAME) != 0u32 {
+            d.is_item_frame = true
+            d.frame_rotation = if ed.item_rotation != marrow.ED_NONE_U8 { ed.item_rotation.to_i32() } else { 0i32 }
+            let fst: marrow.StackHandle = marrow.WorldRead.entity_item(eid, marrow.ENTITY_HAND_MAIN)
+            if !stack_is_empty(fst) {
+                let fh: u64 = fst.key.bits
+                let fid: str = catalog_item_id(cat, fh)
+                let fmid: u32 = (fst.aux_val & 0xFFFF_FFFFu64).to_u32()
+                d.frame_item_hash = fh
+                d.frame_item_id = fid.clone()
+                d.frame_item_meta = fmid
+                d.frame_item_count = fst.amount
+                d.frame_item_name = resolve_stack_hover_name(cat, fid, fh, fmid)
+            }
+        }
+        if is_mob {
+            d.has_mob_debug = true
+            d.no_action_time = ed.no_action_time
+            d.ai_move_speed = ed.move_speed
+            d.revenge_timer = ed.revenge_timer
+        }
+        if is_living && should_show(mode, cfg.show_mob_potion_effects) {
+            let eff_buf: [marrow.EntityEffect; 32] = [marrow.entity_effect_empty(); 32]
+            let ec: u32 = marrow.WorldRead.entity_effects(eid, mut eff_buf)
+            let i: u64 = 0u64
+            while i < ec.to_u64() && i < 32u64 {
+                let ef: marrow.EntityEffect = eff_buf[i]
+                let ef_id: str = catalog_effect_id(cat, ef.effect_hash)
+                let ef_name: str = if !ef_id.is_empty() {
+                    localize_key(make_desc_id("effect", ef_id)) ?? humanize_path_fallback(ef_id)
+                } else {
+                    "Effect"
+                }
+                let amp_u: u32 = if ef.amplifier > 0i32 { ef.amplifier.to_u32() } else { 0u32 }
+                let pot: str = resolve_potency_label(amp_u)
+                d.effects.push(EffectInspect {
+                    name: move ef_name,
+                    amplifier: amp_u,
+                    potency_label: move pot,
+                    duration_ticks: ef.duration_ticks,
+                    beneficial: (ef.flags & marrow.ENTITY_EFFECT_FLAG_BENEFICIAL) != 0u32,
+                    beneficial_known: true,
+                })
+                i += 1u64
+            }
+        }
+    } else if is_player {
         if marrow.WorldRead.player_vitals(pid) is .Some(pv) {
             d.is_living = true
             d.health = pv.health
@@ -1088,11 +1599,7 @@ pub fn build_entity_probe_info(
             } else {
                 "Effect"
             }
-            let pot: str = if ef.amplifier > 0u32 {
-                localize_key("potion.potency.${ef.amplifier}") ?? "${ef.amplifier + 1u32}"
-            } else {
-                ""
-            }
+            let pot: str = resolve_potency_label(ef.amplifier)
             d.effects.push(EffectInspect {
                 name: move ef_name,
                 amplifier: ef.amplifier,
@@ -1106,8 +1613,6 @@ pub fn build_entity_probe_info(
     } else if einfo.health > 0.0f32 {
         d.is_living = true
         d.health = einfo.health
-        // Mob max_health, armor, effects, age, owner, horse stats, wolf collar,
-        // item frame item/rotation, and debug fields await GAP-TOP-01.
         if (einfo.flags & marrow.ENTITY_FLAG_TAMED) != 0u32 {
             d.has_owner = true
         }
@@ -1134,15 +1639,19 @@ pub fn build_waiting_block_info(
     if !sname.is_empty() {
         let base_id: str = state_base_id(sname)
         let bh: u64 = std.hash.xxh64(base_id, 0u64)
-        let has_item: bool = catalog_has_item(cat, bh)
+        let pick_hash: u64 = match marrow.WorldRead.block_meta(state) {
+            .Some(bm) => if bm.clone_item_hash != 0u64 { bm.clone_item_hash } else if catalog_has_item(cat, bh) { bh } else { 0u64 },
+            .None => if catalog_has_item(cat, bh) { bh } else { 0u64 },
+        }
+        let pick_id: str = if pick_hash != 0u64 { catalog_item_id(cat, pick_hash) } else { "" }
         add_standard_block_header(
             mut info,
             cfg,
             mode,
             resolve_block_name(cat, base_id),
             resolve_mod_name(id_namespace(base_id)),
-            if has_item { base_id } else { "" },
-            if has_item { bh } else { 0u64 },
+            pick_id,
+            pick_hash,
         )
     }
     let _: u32 = probe_add_text(mut info, 0u32, styled_text(.Error, "Waiting for server..."))

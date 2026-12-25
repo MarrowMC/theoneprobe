@@ -1,11 +1,28 @@
 // Unofficial Marrow port of McJtyMods/TheOneProbe (MIT, 26.4_neo-17.0.1).
+// Not made by, endorsed by, or affiliated with McJty or Mojang Studios.
 Mod {
     id: "theoneprobe"
     name: "The One Probe (Unofficial Marrow Port)"
     version: "0.0.1"
     side: .Both
-    sdk: "^0.3.6"
+    sdk: "^0.3.7"
     mc: ["26.4.1"]
+    license: "MIT"
+    description: "Inspect blocks, containers, fluids, machines, and entities on screen with a configurable probe tooltip. Unofficial Marrow port of McJtyMods/TheOneProbe (26.4_neo-17.0.1)."
+    icon: "assets/theoneprobe/textures/item/probe.png"
+    homepage: "https://github.com/MarrowMC/theoneprobe"
+    issues: "https://github.com/MarrowMC/theoneprobe/issues"
+    repo: "https://github.com/MarrowMC/theoneprobe"
+    authors: ["MarrowMC", "McJty"]
+    contributors: [
+        Credit { name: "MarrowMC (unofficial port)", role: "Author", homepage: "https://github.com/MarrowMC/theoneprobe" },
+        Credit { name: "McJty (upstream)", role: "Author", homepage: "https://github.com/McJtyMods/TheOneProbe" },
+    ]
+    links: [
+        Link { key: "modmenu.modrinth", url: "https://modrinth.com/mod/the-one-probe" },
+    ]
+    has_config_screen: true
+    namespaces: ["theoneprobe"]
     caps: [.WorldRead, .WorldWrite, .Hud, .Input, .Assets, .Net]
     hooks: [
         .Init,
@@ -22,6 +39,49 @@ Mod {
         .ItemAction,
         .ConfigReload,
         .CommandExec,
+        .ScreenLifecycle,
+    ]
+    commands: [
+        Command {
+            name: "theoneprobe"
+            aliases: ["top"]
+            perm_level: 0
+            children: [
+                "config",
+                Literal {
+                    name: "need"
+                    executable: true
+                    children: [
+                        Arg {
+                            name: "mode"
+                            kind: .Word
+                            perm_level: 2
+                            executable: true
+                            suggestions: ["0", "1", "2", "3", "notneeded", "needed", "hard", "extended"]
+                        },
+                    ]
+                },
+            ]
+        },
+        Command {
+            name: "topcfg"
+            perm_level: 0
+            executable: true
+        },
+        Command {
+            name: "topneed"
+            perm_level: 0
+            executable: true
+            children: [
+                Arg {
+                    name: "mode"
+                    kind: .Word
+                    perm_level: 2
+                    executable: true
+                    suggestions: ["0", "1", "2", "3", "notneeded", "needed", "hard", "extended"]
+                },
+            ]
+        },
     ]
     deps: []
 }

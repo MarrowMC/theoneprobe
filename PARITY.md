@@ -4,31 +4,32 @@
 - **Branch / Version:** `26.4_neo` / `26.4_neo-17.0.1`
 - **Pinned Commit:** `59462017d0328ff008dcbe811781b7908758332d` (2026-12-21)
 - **License:** MIT (`LICENCE` blob `aba3f7a3a308fff83045031eded0611a204426fc`)
-- **Target:** Standalone vanilla Minecraft `26.4.1` on Marrow (`f2ab81b0`, `SDK_SCHEMA_HASH=0x04393F27529464E3`)
+- **Target:** Standalone vanilla Minecraft `26.4.1` on Marrow (`0.3.7` / `42f2c509`, `SDK_SCHEMA_HASH=0x0B4908A82CFC5FD9`, `ABI_SCHEMA_HASH=0x85489C13272F9C82`)
 - **Namespace:** `theoneprobe` (matches mod ID, repo, and Blood package)
 
-Status values: `done`, `blocked:<GAP-ID>`, `n/a` (explicitly unused/commented out in upstream `26.4_neo-17.0.1`).
+Status values: `done`, `n/a` (explicitly unused or commented out in upstream `26.4_neo-17.0.1`).
 
 ## Summary Counts
 
-| Surface | Upstream Count | Done | Blocked | N/A |
-|---|---:|---:|---:|---:|
-| 1. Blocks | 0 | 0 | 0 | 0 |
-| 2. Items | 6 (+1 disabled) | 3 | 3 (worn 3D armor asset) | 1 |
-| 3. Creative tabs | 1 | 1 | 0 | 0 |
-| 4. Recipes | 5 | 5 | 0 | 0 |
-| 5. Tags & data | 3 | 2 | 1 (3rd-party `Equippable` check) | 0 |
-| 6. Entities/effects/fluids/particles | 0 | 0 | 0 | 0 |
-| 7. Block probe providers | 14 | 6 | 8 | 0 |
-| 8. Entity probe providers | 10 | 2 | 8 | 0 |
-| 9. HUD elements & renderer | 13 | 8 | 5 | 0 |
-| 10. GUIs (`GuiConfig`, `GuiNote`) | 2 | 2 | 0 | 0 |
-| 11. Keybinds | 2 | 0 | 2 | 0 |
-| 12. Commands | 4 (+2 aliases, +1 op) | 4 (exec) | 1 (Brigadier tab-complete) | 0 |
-| 13. Config options | 53 | 53 | 0 | 0 |
-| 14. Networking & persistence | 6 packets + 1 save blob | 7 | 0 | 0 |
-| 15. Audio | 0 | 0 | 0 | 0 |
-| 16. Localization | 6 lang files | 6 | 1 (vanilla `Language` fallback) | 0 |
+| Surface | Upstream Count | Done | Todo | Blocked | N/A |
+|---|---:|---:|---:|---:|---:|
+| 1. Blocks | 0 | 0 | 0 | 0 | 0 |
+| 2. Items | 6 (+1 disabled) | 6 | 0 | 0 | 1 |
+| 3. Creative tabs | 1 | 1 | 0 | 0 | 0 |
+| 4. Recipes | 5 | 5 | 0 | 0 | 0 |
+| 5. Tags & data | 3 | 3 | 0 | 0 | 0 |
+| 6. Entities/effects/fluids/particles | 0 | 0 | 0 | 0 | 0 |
+| 7. Block probe providers | 15 (14 + debug) | 15 | 0 | 0 | 0 |
+| 8. Entity probe providers | 10 | 10 | 0 | 0 | 0 |
+| 9. HUD elements & renderer | 13 | 13 | 0 | 0 | 0 |
+| 10. GUIs (`GuiConfig`, `GuiNote`) | 2 | 2 | 0 | 0 | 0 |
+| 11. Keybinds | 2 | 2 | 0 | 0 | 0 |
+| 12. Commands | 4 (+2 aliases, +1 op) | 7 | 0 | 0 | 0 |
+| 13. Config options | 53 | 53 | 0 | 0 | 0 |
+| 14. Networking & persistence | 6 packets + 1 save blob | 7 | 0 | 0 | 0 |
+| 15. Audio | 0 | 0 | 0 | 0 | 0 |
+| 16. Localization | 6 lang files | 6 | 0 | 0 | 0 |
+| **Total** | **130 (+1 disabled)** | **130** | **0** | **0** | **1** |
 
 ## 1. Blocks (0)
 
@@ -41,9 +42,9 @@ Upstream registers zero blocks.
 | `theoneprobe:probe` | `maxStack=1`, `use()` opens `GuiConfig`, `item/handheld` | `done` | `on_item_action` cancels event and sends `S2C_OPEN_GUI(GUI_CONFIG)` |
 | `theoneprobe:creativeprobe` | `maxStack=1`, enables `ProbeMode.DEBUG` in either hand | `done` | Server verifies held stack before allowing `DEBUG` |
 | `theoneprobe:probenote` | `maxStack=1`, `use()` opens `GuiNote`, sneak+`use()` opens `GuiConfig` | `done` | `on_item_action` cancels event and sends `S2C_OPEN_GUI` |
-| `theoneprobe:iron_helmet_probe` | `ArmorMaterials.IRON` helmet (dur 165, def 2, tough 0, ench 9, `HEAD`) | `blocked:GAP-TOP-12` | Item, stats, slot, icon, and recipe `done`; 3D worn `Equippable.assetId`, `equipSound`, and `REPAIRABLE` need core |
-| `theoneprobe:gold_helmet_probe` | `ArmorMaterials.GOLD` helmet (dur 77, def 2, tough 0, ench 25, `HEAD`) | `blocked:GAP-TOP-12` | Same as above (`minecraft:gold` equipment asset) |
-| `theoneprobe:diamond_helmet_probe` | `ArmorMaterials.DIAMOND` helmet (dur 363, def 3, tough 2, ench 10, `HEAD`) | `blocked:GAP-TOP-12` | Same as above (`minecraft:diamond` equipment asset) |
+| `theoneprobe:iron_helmet_probe` | `ArmorMaterials.IRON` helmet (dur 165, def 2, tough 0, ench 9, `HEAD`) | `done` | `MITM` `set_item_armor_material`: `minecraft:iron`, `minecraft:item.armor.equip_iron`, `#minecraft:repairs_iron_armor` |
+| `theoneprobe:gold_helmet_probe` | `ArmorMaterials.GOLD` helmet (dur 77, def 2, tough 0, ench 25, `HEAD`) | `done` | `MITM` `set_item_armor_material`: `minecraft:gold`, `minecraft:item.armor.equip_gold`, `#minecraft:repairs_gold_armor` |
+| `theoneprobe:diamond_helmet_probe` | `ArmorMaterials.DIAMOND` helmet (dur 363, def 3, tough 2, ench 10, `HEAD`) | `done` | `MITM` `set_item_armor_material`: `minecraft:diamond`, `minecraft:item.armor.equip_diamond`, `#minecraft:repairs_diamond_armor` |
 | `theoneprobe:probe_goggles` | Commented out in `TheOneProbe.java` and `ProbeGoggles.java` (1.12 Baubles) | `n/a` | Not registered in upstream `26.4_neo-17.0.1` |
 
 Note: Upstream `26.4_neo-17.0.1` does not register a netherite, leather, chainmail, copper, or turtle probe helmet.
@@ -68,7 +69,7 @@ Note: Upstream `26.4_neo-17.0.1` does not register a netherite, leather, chainma
 
 | Tag | Values / Behavior | Status | Notes |
 |---|---|---|---|
-| `theoneprobe:hasprobe` (item) | 3 probe helmets; enables probe on `HEAD`, or in hand if not head equipment | `blocked:GAP-TOP-12` | Works for all 3 probe helmets + `#minecraft:head_armor`; 3rd-party items with `DataComponents.EQUIPPABLE(HEAD)` outside `#minecraft:head_armor` need `ItemDetails.equippable_slot` |
+| `theoneprobe:hasprobe` (item) | 3 probe helmets; enables probe on `HEAD`, or in hand if not head equipment | `done` | Checks `WorldRead.player_item_details` + `marrow.item_equippable_slot` (`ITEM_EQUIP_HEAD`) as well as `#minecraft:head_armor` |
 | `theoneprobe:hasprobe_hand` (item) | Empty default; datapack opt-in for held probe items | `done` | Checked via `Data.tag_has` |
 | `minecraft:head_armor` (item) | 3 probe helmets (`replace: false`) | `done` | Grants vanilla `#minecraft:enchantable/head_armor` |
 
@@ -78,91 +79,89 @@ Upstream has zero loot tables, advancements, enchantments, damage types, worldge
 
 Upstream registers none.
 
-## 7. Block Probe Providers (14)
+## 7. Block Probe Providers (15)
 
 | Row | Feature | Upstream Source | Status | Notes |
 |---|---|---|---|---|
-| B01 | Standard block icon (`getCloneItemStack`) & name | `DefaultProbeInfoProvider.showStandardBlockInfo` | `blocked:GAP-TOP-06,GAP-TOP-07` | Works for blocks with matching item ID via `VCAT` + `Assets.localize`; non-item blocks (`wheat`, `redstone_wire`, `wall_torch`, etc.) need `getCloneItemStack` and vanilla `Language` |
-| B02 | Mod display name (`MODNAME` style) | `Tools.getModName(Block)` | `blocked:GAP-TOP-08` | Capitalized namespace fallback implemented; needs `Core.mod_name_for_namespace` |
-| B03 | Silverfish disguise (`InfestedBlock.getHostBlock`) | `showStandardBlockInfo` | `blocked:GAP-TOP-06` | Needs `InfestedBlock` host block metadata (no hardcoded table) |
-| B04 | Liquid block display (water/lava/modded, `showLiquids`) | `showStandardBlockInfo` | `blocked:GAP-TOP-06,GAP-TOP-10` | Water/lava raycast, name, and bucket icon `done`; fluid still-sprite & modded `LiquidBlock` bucket/raycast need core |
+| B01 | Standard block icon (`getCloneItemStack`) & name | `DefaultProbeInfoProvider.showStandardBlockInfo` | `done` | Uses `WorldRead.block_meta` (`clone_item_hash` -> `block_item_hash`) and `Assets.localize` with vanilla `Language` fallback |
+| B02 | Mod display name (`MODNAME` style) | `Tools.getModName(Block)` | `done` | Uses `Core.mod_name_for_namespace` backed by `MCAT` (with capitalized namespace fallback) |
+| B03 | Silverfish disguise (`InfestedBlock.getHostBlock`) | `showStandardBlockInfo` | `done` | Uses `BlockMeta.host_state_id` and `BLOCK_META_INFESTED` for both header and harvest info unless `DEBUG` or `showSilverfish` |
+| B04 | Liquid block display (water/lava/modded, `showLiquids`) | `showStandardBlockInfo` | `done` | Uses `BlockMeta` `fluid_hash` / `fluid_bucket_hash`, `Data.fluid_tint`, and real `*_still` sprites via `Ui.sprite` |
 | B05 | Crop growth (`age` / `maxAge`, `Fully grown` / `Growth: X%`) | `showGrowthLevel` | `done` | Discovers exact `maxAge` dynamically via `WorldRead.block_state_id` (cached, zero hardcoded table) |
 | B06 | Harvest tool & tier tags (`tooltypeTags`, `harvestabilityTags`) | `HarvestInfoTools.showHarvestLevel` | `done` | Uses `Data.tag_has` against live `MTAG` (vanilla + mod tags) |
-| B07 | Harvestability with held item (checkmark/X, `icons.png`) | `HarvestInfoTools.showHarvestInfo` / `showCanBeHarvested` | `blocked:GAP-TOP-04` | Pure builder + `icons.png` rendering `done`; live `BLOCK_NEEDS_TOOL` blocks need `WorldRead.block_can_harvest` (no fake guess) |
-| B08 | Redstone power (wire + sided block signal) | `showRedstonePower` | `blocked:GAP-TOP-11` | `redstone_wire` `power` `done`; non-wire uses `WorldRead.redstone_get`, needs sided weak/strong + LRU eviction |
+| B07 | Harvestability with held item (checkmark/X, `icons.png`) | `HarvestInfoTools.showHarvestInfo` / `showCanBeHarvested` | `done` | Uses `WorldRead.block_tool_check(player_id, TOOL_SLOT_MAINHAND, disp_state)`; client cache invalidates on held-item swap |
+| B08 | Redstone power (wire + sided block signal) | `showRedstonePower` | `done` | `redstone_wire` `power` plus `WorldRead.redstone_signal(dim, x, y, z, face)` sided `(weak, strong)` |
 | B09 | Lever, comparator, repeater settings | `showLeverSetting` | `done` | Parsed from `WorldRead.block_state_name` |
-| B10 | Container contents (compact 10x4 & detailed, loot table, lock) | `ChestInfoTools` | `blocked:GAP-TOP-03` | `port_slot_get` + `PortBus` item reading, compacting, detailed/grid, allow/deny lists `done`; needs slot count, unresolved loot-table flag/ID, lock check, unsided `WorldlyContainer`, and component/hover-name identity |
+| B10 | Container contents (compact 10x4 & detailed, loot table, lock) | `ChestInfoTools` | `done` | `container_info` / `container_slot_get` / `container_slot_name` (unopened loot tables never unpacked, silent lock check, distinct `meta_id` hover names, `showSmallChestContentsWithoutSneaking`), plus `port_slot_count` and `port_slots_query` for `PortBus` |
 | B11 | Energy (`FE` bar & text) | `showEnergy` | `done` | Reads `PortBus` `PORT_DOMAIN_ENERGY` across faces / `FACE_NONE` |
-| B12 | Fluid tanks & chemicals (`mB`, modes 1/2/3) | `showTankInfo` | `blocked:GAP-TOP-10` | `PortBus` `PORT_DOMAIN_FLUID` & `PORT_DOMAIN_CHEMICAL` modes 2/3 and bar layout `done`; mode 1 tiled fluid still-sprite needs core |
-| B13 | Brewing stand (`fuel`, `brewTime`), spawner (`Mob:`), skull (`Player:`) | `showBrewingStandInfo`, `showMobSpawnerInfo`, `showSkullInfo` | `blocked:GAP-TOP-03` | Pure builders `done` and unit-tested; live reads need block-entity inspection opcode (also covers optional furnace/beehive/jukebox) |
+| B12 | Fluid tanks & chemicals (`mB`, modes 1/2/3) | `showTankInfo` | `done` | `PortBus` `PORT_DOMAIN_FLUID` and `PORT_DOMAIN_CHEMICAL` via `port_slots_query`; mode 1 renders tiled tinted still-sprites |
+| B13 | Brewing stand, spawner, skull, furnace, beehive, jukebox | `showBrewingStandInfo`, `showMobSpawnerInfo`, `showSkullInfo` | `done` | Live reads via `WorldRead.block_entity_info` (`fuel`/`brewTime`, `Mob:`, `Player:`, furnace cook/fuel, beehive bees/honey/sedated, jukebox disc/playing) |
 | B14 | Note block (`instrument`, `F#..F#`, `0..24`) | `showNoteblockInfo` | `done` | Parsed from `WorldRead.block_state_name` |
-| B15 | Debug block info (`creativeprobe`) | `DebugProbeInfoProvider` | `blocked:GAP-TOP-06,GAP-TOP-11,GAP-TOP-03` | `Reg Name`, `Unlocname`, `Hardness`, `Power`, ambient `Light` `done`; `Class`, `TE`, light emission, and sided `W/S` signal need core |
-
-(Note: B15 is the debug provider alongside the 14 default-provider rows.)
+| B15 | Debug block info (`creativeprobe`) | `DebugProbeInfoProvider` | `done` | `Reg Name`, `Unlocname`, `Class` (`block_class_name`), `Hardness`, sided `Power W/S`, `Light` (`BlockMeta.light_emission`), `TE` (`block_entity_info`), and unopened loot table ID |
 
 ## 8. Entity Probe Providers (10)
 
 | Row | Feature | Upstream Source | Status | Notes |
 |---|---|---|---|---|
-| E01 | Entity targeting (`mc.hitResult` + `blacklistEntities`) | `OverlayRenderer.renderHUDEntity` | `done` | Uses `PlayerVitals.target_kind == TARGET_ENTITY` + ray-AABB extension; supports `*`, `modid`, `modid:id` |
-| E02 | Standard entity name & mod name | `DefaultProbeInfoEntityProvider.showStandardInfo` | `blocked:GAP-TOP-07,GAP-TOP-08` | Custom name & player name `done`; localized `entity.<ns>.<path>` (incl. villager profession) and mod display name need core |
-| E03 | 3D rotating entity preview (`renderBlacklist`) | `ElementEntityRender` / `RenderHelper.renderEntity` | `blocked:GAP-TOP-02` | Element & `renderBlacklist` `done`; needs `Ui.entity` (no fake icon drawn) |
-| E04 | Mob health (hearts bar + `EXTENDED` `Health: X / Y`) | `DefaultProbeInfoEntityProvider` | `blocked:GAP-TOP-01,GAP-TOP-10` | Player full `health`/`max_health` and mob current `health` `done`; mob `max_health` and vanilla heart sprites need core |
-| E05 | Mob armor bar | `DefaultProbeInfoEntityProvider` | `blocked:GAP-TOP-01,GAP-TOP-10` | Player `armor` `done`; mob `getArmorValue()` and vanilla armor sprites need core |
-| E06 | Baby mob growth (`Growing time: Xs`) | `DefaultProbeInfoEntityProvider` | `blocked:GAP-TOP-01` | Pure builder `done`; needs `AgeableMob.getAge()` |
-| E07 | Mob potion effects (beneficial color, potency, duration) | `DefaultProbeInfoEntityProvider` | `blocked:GAP-TOP-01,GAP-TOP-07` | Pure builder `done` (player effects wired); needs mob `getActiveEffects()`, `isBeneficial()`, and vanilla `effect.*`/`potion.potency.*` localization |
-| E08 | Item frame (item, hover name, `EXTENDED` rotation, `Empty`) | `DefaultProbeInfoEntityProvider` | `blocked:GAP-TOP-01` | Pure builder `done`; needs `ItemFrame.getItem()` + `getRotation()` |
-| E09 | Animal owner (`Owned by:` / `Unknown owner` / `Tameable`), horse stats (jump/speed), wolf collar | `DefaultProbeInfoEntityProvider` | `blocked:GAP-TOP-01` | Pure builders `done` (exact upstream jump polynomial); needs core entity details |
-| E10 | Debug entity info (`Tot armor`, `Age`, `Absorption`, `AI Move Speed`, `Revenge Timer`, `Growing Age`) | `DebugProbeInfoEntityProvider` | `blocked:GAP-TOP-01` | Pure builder `done`; needs `Mob`/`LivingEntity`/`AgeableMob` fields |
+| E01 | Entity targeting (`mc.hitResult` + `blacklistEntities`) | `OverlayRenderer.renderHUDEntity` | `done` | Uses `PlayerVitals.target_kind == TARGET_ENTITY` + ray-AABB extension with `player_eye_height`; supports `*`, `modid`, `modid:id` |
+| E02 | Standard entity name & mod name | `DefaultProbeInfoEntityProvider.showStandardInfo` | `done` | `WorldRead.entity_display_name` (incl. custom name and villager profession) + `Core.mod_name_for_namespace` |
+| E03 | 3D rotating entity preview (`renderBlacklist`) | `ElementEntityRender` / `RenderHelper.renderEntity` | `done` | Live `Ui.entity` with auto-fit `scale = 0.0`, rotating `yaw_deg`, `pitch_deg = 10.0`, honoring `renderBlacklist` |
+| E04 | Mob health (hearts bar + `EXTENDED` `Health: X / Y`) | `DefaultProbeInfoEntityProvider` | `done` | `WorldRead.entity_details` `health`/`max_health` with vanilla `minecraft:hud/heart/{full,half}` sprites |
+| E05 | Mob armor bar | `DefaultProbeInfoEntityProvider` | `done` | `WorldRead.entity_details` `armor` with vanilla `minecraft:hud/armor_{full,half}` sprites |
+| E06 | Baby mob growth (`Growing time: Xs`) | `DefaultProbeInfoEntityProvider` | `done` | `EntityDetails.age` (`ED_FLAG_AGEABLE`) |
+| E07 | Mob potion effects (beneficial color, potency, duration) | `DefaultProbeInfoEntityProvider` | `done` | `WorldRead.entity_effects` with `ENTITY_EFFECT_FLAG_BENEFICIAL` and localized `effect.*` / `potion.potency.*` |
+| E08 | Item frame (item, hover name, `EXTENDED` rotation, `Empty`) | `DefaultProbeInfoEntityProvider` | `done` | `ED_FLAG_IS_ITEM_FRAME`, `EntityDetails.item_rotation`, and `WorldRead.entity_item(eid, ENTITY_HAND_MAIN)` |
+| E09 | Animal owner, horse stats (jump/speed), wolf collar | `DefaultProbeInfoEntityProvider` | `done` | `EntityDetails` owner UUID + `WorldRead.username_for_uuid`, `collar_color`, and exact upstream horse jump polynomial / speed |
+| E10 | Debug entity info (`Tot armor`, `Age`, `Absorption`, `AI Move Speed`, `Revenge Timer`, `Growing Age`) | `DebugProbeInfoEntityProvider` | `done` | Live `EntityDetails` fields when holding `creativeprobe` |
 
 ## 9. HUD Elements & Renderer (13)
 
 | Row | Feature | Status | Notes |
 |---|---|---|---|
-| H01 | `Vertical` & `Horizontal` panels (spacing, padding, alignment, border) | `done` | Flat arena-indexed `ProbeInfo` tree (stack-safe) |
-| H02 | `Text` & `ItemLabel` with 11 `TextStyleClass` + `context` + rich codes | `blocked:GAP-TOP-14` | Rendering `done` (`GLYPH_FLAG_RICH \| GLYPH_FLAG_SHADOW`); `OP_UI_MEASURE_TEXT` ignores `flags` and over-measures `§` codes by ~12px per code |
+| H01 | `Vertical` & `Horizontal` panels (spacing, padding, alignment, border) | `done` | Flat arena-indexed `ProbeInfo` tree (iterative, stack-safe) |
+| H02 | `Text` & `ItemLabel` with 11 `TextStyleClass` + `context` + rich codes | `done` | `GLYPH_FLAG_RICH \| GLYPH_FLAG_SHADOW` passed to both `Ui.glyph_run` and `Ui.measure_text` (no trailing padding from formatting codes) |
 | H03 | `Item` icon + compact count (`k`/`m`/`g`) | `done` | `Ui.item` |
 | H04 | `Icon` (`theoneprobe:textures/gui/icons.png`) | `done` | `Ui.sprite` |
 | H05 | `Progress` bar (solid & alternating 1px stripes, alignment, `NumberFormat`) | `done` | `FULL`, `COMPACT` (with `mB` -> `B`/`kB`), `COMMAS`, `NONE` |
-| H06 | `Progress` `lifeBar` & `armorBar` (vanilla `hud/heart/*`, `hud/armor_*`) | `blocked:GAP-TOP-10` | Probes `Ui.sprite`; needs vanilla GUI sprite loading |
-| H07 | `Tank` & `Fluid` still-sprite rendering | `blocked:GAP-TOP-10` | Needs vanilla/modded fluid still-sprite + tint |
-| H08 | `Entity` 3D rotating preview | `blocked:GAP-TOP-02` | Needs `Ui.entity` |
+| H06 | `Progress` `lifeBar` & `armorBar` (vanilla `hud/heart/*`, `hud/armor_*`) | `done` | Vanilla GUI sprites via `Ui.sprite` with tight `measure_icon_stat_width` |
+| H07 | `Tank` & `Fluid` still-sprite rendering | `done` | Tiled `*_still` sprites tinted with `Data.fluid_tint` (`0xFF000000 \| rgb`) |
+| H08 | `Entity` 3D rotating preview | `done` | `Ui.entity` |
 | H09 | `Padding` element | `done` | Exact width/height spacer |
 | H10 | `OverlayStyle` box (`boxLeftX/RightX/TopY/BottomY`, `boxThickness`, `boxOffset`, `boxBorderColor`, `boxFillColor`, `tooltipScale`) | `done` | Pixel-snapped, `0px` radius, publishes HUD exclusion rect |
-| H11 | Mining break progress (`showBreakProgress` 0/1/2) | `blocked:GAP-TOP-05` | Pure bar/text builder `done`; needs `MultiPlayerGameMode.destroyProgress` |
-| H12 | Cache, 500ms backoff, 5s cleanup, anti-flicker, `waitingForServerTimeout` | `done` | Bounded to 128 block + 128 entity entries |
-| H13 | Hidden on `F1`, `TitleScreen`, `PauseScreen`, `ChatScreen`, open screens; exact eye height | `blocked:GAP-TOP-13` | Suppression `done` (`hud.hidden` + `Ui.gui_screen_open()`); exact `getEyeY()` for `Attributes.SCALE` noted in `GAP-TOP-13` |
+| H11 | Mining break progress (`showBreakProgress` 0/1/2) | `done` | Live `WorldRead.break_progress()` appended as bar (`1`) or text (`2`) while mining the targeted block |
+| H12 | Cache, 500ms backoff, 5s cleanup, anti-flicker, `waitingForServerTimeout` | `done` | Bounded to 128 block + 128 entity entries; invalidates on `ProbeMode` or held-item change |
+| H13 | Hidden on `F1`, `TitleScreen`, `PauseScreen`, `ChatScreen`, open screens; exact eye height | `done` | `hud.hidden`, `Ui.gui_screen_open()`, `Ui.is_screen_suspended()`, and `WorldRead.player_eye_height` |
 
 ## 10. GUIs (2)
 
 | Screen | Trigger | Features | Status |
 |---|---|---|---|
-| `GuiConfig` (`0x5401`) | Right-click `probe`, sneak+right-click `probenote`, `/theoneprobe config`, `/top config`, `/topcfg` | 9-zone placement preview with live `Oak Log` sample, 4 presets, 5 scale buttons (`--`, `-`, `0`, `+`, `++`), option toggles (`Visible`, `Liquids`, `Compact`, `Ext. Main`, `Break`), `Done`, `Escape`, immediate `Save.cfg_set` | `done` |
+| `GuiConfig` (`0x5401`) | Right-click `probe`, sneak+right-click `probenote`, `/theoneprobe config`, `/top config`, `/topcfg`, Mod Menu (`SCREEN_EVENT_OPEN_CONFIG`) | 9-zone placement preview with live `Oak Log` sample, 4 presets, 5 scale buttons (`--`, `-`, `0`, `+`, `++`), option toggles (`Visible`, `Liquids`, `Compact`, `Ext. Main`, `Break`), `Done`, `Escape`, immediate `Save.cfg_set` | `done` |
 | `GuiNote` (`0x5402`) | Right-click `probenote`, `/theoneprobe need`, `/top need`, `/topneed` | All 4 `needsProbe` explanations, `Needed` / `Not needed` / `Extended` buttons (hidden when `PROBE_NEEDEDHARD`), `Config` & `Close`, `Escape` | `done` |
 
 ## 11. Keybinds (2)
 
 | ID | Default | Context | Category | Status |
 |---|---|---|---|---|
-| `theoneprobe:toggle_visible` (`key.toggleVisible`) | Unbound (`0`) | `IN_GAME` | `theoneprobe:keys` | `blocked:GAP-TOP-09` |
-| `theoneprobe:toggle_liquids` (`key.toggleLiquids`) | Unbound (`0`) | `IN_GAME` | `theoneprobe:keys` | `blocked:GAP-TOP-09` |
+| `theoneprobe:toggle_visible` (`key.theoneprobe.toggle_visible`) | Unbound (`0`) | `IN_GAME` | `key.category.theoneprobe.keys` | `done` |
+| `theoneprobe:toggle_liquids` (`key.theoneprobe.toggle_liquids`) | Unbound (`0`) | `IN_GAME` | `key.category.theoneprobe.keys` | `done` |
 
-Both are declared in `MCNT` `TBL_KEYBIND` and their toggle/hold handlers are implemented and unit-tested; `mc264` does not yet register `TBL_KEYBIND` into `Options.keyMappings` or expose `Input.keybind_down` / `keybind_just_pressed`.
+Both are registered via `MCNT` `TBL_KEYBIND` into vanilla `Options -> Controls -> Key Binds` and polled via `Input.keybind_just_pressed` and `Input.keybind_down` (for `holdKeyToMakeVisible`).
 
 ## 12. Commands (4 upstream + 2 aliases + 1 op setter)
 
 | Command | Perm Level | Behavior | Status |
 |---|---:|---|---|
-| `/theoneprobe config`, `/top config`, `/topcfg` | `0` | Sends `S2C_OPEN_GUI(GUI_CONFIG)` to calling player | `done` (tab-complete `blocked:GAP-TOP-13`) |
-| `/theoneprobe need`, `/top need`, `/topneed` | `0` | Sends `S2C_OPEN_GUI(GUI_NOTE)` to calling player | `done` (tab-complete `blocked:GAP-TOP-13`) |
-| `/theoneprobe need <0..3>`, `/top need <0..3>`, `/topneed <0..3>` | `2` | Sets server `needsProbe`, persists, syncs `S2C_SERVER_POLICY` | `done` (tab-complete `blocked:GAP-TOP-13`) |
+| `/theoneprobe config`, `/top config`, `/topcfg` | `0` | Declarative Brigadier `MCMD` + tab-complete + `/execute`; sends `S2C_OPEN_GUI(GUI_CONFIG)` | `done` |
+| `/theoneprobe need`, `/top need`, `/topneed` | `0` | Declarative Brigadier `MCMD` + tab-complete + `/execute`; sends `S2C_OPEN_GUI(GUI_NOTE)` | `done` |
+| `/theoneprobe need <mode>`, `/top need <mode>`, `/topneed <mode>` | `2` | Sets server `needsProbe` (`0..3` or `notneeded`/`needed`/`hard`/`extended`), persists, syncs `S2C_SERVER_POLICY`, sends feedback; enforced in both Brigadier and `server_on_command` | `done` |
 
 ## 13. Config Options (53)
 
 All upstream `COMMON_CONFIG` and `CLIENT_CONFIG` keys are implemented in `config.blood` with exact defaults and bounds:
 `needsProbe` (3, 0..3), `extendedInMain` (false), `supportBaubles` (true, no-op without Baubles), `spawnNote` (true), `showCollarColor` (true), `showRF` (1, 0..2), `showTank` (1, 0..3), `rfFormat` (COMPACT), `tankFormat` (COMPACT), `timeout` (300, 10..100000), `waitingForServerTimeout` (2000, -1..100000), `maxPacketToServer` (20000, -1..32768), `probeDistance` (6.0, 0.1..200.0), `showDebugInfo` (true), `compactEqualStacks` (true), `loggingThrowableTimeout` (20000, 1..10000000), `rfbarFilledColor` (`ffdd0000`), `rfbarAlternateFilledColor` (`ff430000`), `rfbarBorderColor` (`ff555555`), `tankbarFilledColor` (`ff0000dd`), `tankbarAlternateFilledColor` (`ff000043`), `tankbarBorderColor` (`ff555555`), `showItemDetailThresshold` (4, 0..20), `showSmallChestContentsWithoutSneaking` (0, 0..1000), `showContentsWithoutSneaking`, `dontShowContentsUnlessSneaking`, `dontSendNBT`, `blacklistEntities`, `renderBlacklist`, `tooltypeTags`, `harvestabilityTags`, `harvestStyleVanilla` (true), `boxLeftX` (5), `boxRightX` (-1), `boxTopY` (5), `boxBottomY` (-1), `boxBorderColor` (`ff999999`), `boxFillColor` (`55006699`), `boxThickness` (2, 0..20), `boxOffset` (0, 0..20), `showLiquids` (false), `isVisible` (true), `holdKeyToMakeVisible` (false), `tooltipScale` (1.0, 0.4..5.0), `chestContentsBorderColor` (`ff006699`), `showBreakProgress` (1, 0..2), 17 `ConfigMode` entries (`showModName`, `showHarvestLevel`, `showCanBeHarvested`, `showCropPercentage`, `showChestContents`, `showChestContentsDetailed`, `showRedstone`, `showMobHealth`, `showMobGrowth`, `showMobPotionEffects`, `showLeverSetting`, `showTankSetting`, `showBrewStandSetting`, `showMobSpawnerSetting`, `showAnimalOwnerSetting`, `showHorseStatSetting`, `showSilverfish`) plus `showNoteblock` and `showSkullInfo`, and all 11 `style.<TextStyleClass>` entries. Status: `done`.
 
-## 14. Networking & Persistence
+## 14. Networking & Persistence (7)
 
 | Message / Blob | Direction | Validation | Status |
 |---|---|---|---|
@@ -172,7 +171,7 @@ All upstream `COMMON_CONFIG` and `CLIENT_CONFIG` keys are implemented in `config
 | `S2C_RETURN_ENTITY_INFO` | S2C | Same bounded `ProbeInfo` decode | `done` |
 | `S2C_OPEN_GUI` | S2C | Exact length, `gui` in `{0, 1}` | `done` |
 | `S2C_SERVER_POLICY` | S2C | Exact length, `needs_probe` in `0..=3` (sent on join and op change) | `done` |
-| `TOPN` v1 (`playergotnote`) | World save blob | Magic, version, count cap, exact length, FNV/xxh64 integrity tag; fail-closed | `done` |
+| `TOPN` v1 (`playergotnote`) | World save blob | Magic, version, count cap, exact length, `xxh64` integrity tag; fail-closed | `done` |
 
 ## 15. Audio (0)
 
@@ -180,4 +179,4 @@ Upstream has no `sounds.json` or `.ogg` files.
 
 ## 16. Localization (6)
 
-`en_us`, `de_de`, `fr_fr`, `pt_br`, `ru_ru`, `zh_cn` JSON files shipped and validated (`done`). Vanilla/active-locale fallback in `Assets.localize` is `blocked:GAP-TOP-07`.
+`en_us`, `de_de`, `fr_fr`, `pt_br`, `ru_ru`, and `zh_cn` JSON files shipped and validated (including `key.theoneprobe.toggle_visible` and `key.theoneprobe.toggle_liquids`), with vanilla `Language` fallback through `Assets.localize`. Status: `done`.

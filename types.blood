@@ -1003,7 +1003,7 @@ pub fn probe_add_entity(
     n.aux_id = entity_id_bits
     n.width = width
     n.height = height
-    n.scale = if std.f32.is_finite(scale) && scale > 0.0f32 { scale } else { 1.0f32 }
+    n.scale = if std.f32.is_finite(scale) && scale >= 0.0f32 { scale } else { 0.0f32 }
     probe_push_child(mut info, parent, move n)
 }
 
