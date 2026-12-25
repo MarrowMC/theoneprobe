@@ -130,7 +130,7 @@ Upstream registers none.
 | H10 | `OverlayStyle` box (`boxLeftX/RightX/TopY/BottomY`, `boxThickness`, `boxOffset`, `boxBorderColor`, `boxFillColor`, `tooltipScale`) | `done` | Pixel-snapped, `0px` radius, publishes HUD exclusion rect |
 | H11 | Mining break progress (`showBreakProgress` 0/1/2) | `done` | Live `WorldRead.break_progress()` appended as bar (`1`) or text (`2`) while mining the targeted block |
 | H12 | Cache, 500ms backoff, 5s cleanup, anti-flicker, `waitingForServerTimeout` | `done` | Bounded to 128 block + 128 entity entries; invalidates on `ProbeMode` or held-item change |
-| H13 | Hidden on `F1`, `TitleScreen`, `PauseScreen`, `ChatScreen`, open screens; exact eye height | `done` | `hud.hidden`, `Ui.gui_screen_open()`, `Ui.is_screen_suspended()`, and `WorldRead.player_eye_height` |
+| H13 | Hidden on `F1`, `F3`, `TitleScreen`, `PauseScreen`, `ChatScreen`, open screens; exact eye height | `done` | `hud.hidden`, `Ui.hud_bars()` (`HUD_BAR_FLAG_DEBUG_OPEN`) / `Ui.debug_overlay_state()`, `Ui.gui_screen_open()`, `Ui.is_screen_suspended()`, and `WorldRead.player_eye_height` |
 
 ## 10. GUIs (2)
 
