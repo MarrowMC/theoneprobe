@@ -2,6 +2,24 @@
 
 All notable changes to this unofficial Marrow port of The One Probe are documented here.
 
+## 2026-12-26 v0.0.2
+
+### Highlights
+
+- **Hide Tooltip While F3 Is Open**: The probe overlay now hides automatically whenever the F3 debug screen is open (both vanilla F3 and BetterF3), so it no longer draws over the top-left debug lines. ([#2](https://github.com/MarrowMC/theoneprobe/pull/2))
+
+### HUD, Items & Controls
+
+#### Bug fixes
+
+- Suppressed the world probe HUD in `client_render_hud` when the F3 debug overlay is active, reading `Ui.hud_bars()` (`HUD_BAR_FLAG_DEBUG_OPEN`) with a `Ui.debug_overlay_state()` fallback when the HUD-bars mailbox is unavailable. `GuiConfig` and `GuiNote` still render normally when opened. ([#2](https://github.com/MarrowMC/theoneprobe/pull/2))
+
+#### Improvements
+
+- Bumped `sdk` from `^0.3.7` to `^0.3.8` for Marrow `v0.3.8` and `v0.3.9` compatibility, and added `SimHost` regression coverage for F3 debug-overlay suppression and restoration. ([#2](https://github.com/MarrowMC/theoneprobe/pull/2))
+
+**Full Changelog**: https://github.com/MarrowMC/theoneprobe/compare/v0.0.1...v0.0.2
+
 ## 2026-12-25 v0.0.1
 
 Initial unofficial, clean-room Marrow port of [McJtyMods/TheOneProbe](https://github.com/McJtyMods/TheOneProbe) `26.4_neo-17.0.1` (`59462017d0328ff008dcbe811781b7908758332d`, MIT) for standalone vanilla Minecraft `26.4.1`. Not made by, endorsed by, or affiliated with McJty or Mojang Studios. Requires Marrow `v0.3.8+` (post-`v0.3.7` `42f2c509`, `SDK_SCHEMA_HASH = 0x0B4908A82CFC5FD9`).

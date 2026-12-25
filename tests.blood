@@ -892,6 +892,39 @@ test "vcat_ingest_and_all_14_hooks_end_to_end" {
             s.gui_screen_open = false
         })
 
+        // Suppress when the F3 debug overlay is open (both hud_bars and debug_overlay_state paths).
+        let hb_dbg: marrow.HudBarsInfo = marrow.hud_bars_info_default()
+        hb_dbg.flags = marrow.HUD_BAR_FLAG_DEBUG_OPEN
+        marrow.sim_set_hud_bars(sim, .Some(hb_dbg))
+        assert hud_is_debug_open()
+        sim_clear_ui(sim)
+        on_hud_2d()
+        assert !sim_tree_has(sim, "top.hud.box")
+        hb_dbg.flags = 0u32
+        marrow.sim_set_hud_bars(sim, .Some(hb_dbg))
+        assert !hud_is_debug_open()
+        sim_clear_ui(sim)
+        on_hud_2d()
+        assert sim_tree_has(sim, "top.hud.box")
+        marrow.sim_set_hud_bars(sim, .None)
+
+        let ds_dbg: marrow.DebugOverlayState = marrow.debug_overlay_state_empty()
+        ds_dbg.flags = marrow.DEBUG_STATE_OVERLAY_VISIBLE
+        marrow.sim_set_debug_overlay_state(sim, .Some(ds_dbg))
+        assert hud_is_debug_open()
+        sim_clear_ui(sim)
+        on_hud_2d()
+        assert !sim_tree_has(sim, "top.hud.box")
+        ds_dbg.flags = marrow.DEBUG_STATE_SHOW_DEBUG_SCREEN
+        marrow.sim_set_debug_overlay_state(sim, .Some(ds_dbg))
+        assert hud_is_debug_open()
+        marrow.sim_set_debug_overlay_state(sim, .Some(marrow.debug_overlay_state_empty()))
+        assert !hud_is_debug_open()
+        sim_clear_ui(sim)
+        on_hud_2d()
+        assert sim_tree_has(sim, "top.hud.box")
+        marrow.sim_set_debug_overlay_state(sim, .None)
+
         // Exercise on_item_action, on_command_exec, on_client_tick, on_world_save, on_player_leave.
         std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
             let ev: marrow.EventContext = marrow.event_context_empty()

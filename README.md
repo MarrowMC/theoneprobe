@@ -59,7 +59,7 @@ Minecraft `26.4.1`.
   exact `boxLeftX`/`boxRightX`/`boxTopY`/`boxBottomY` placement,
   `tooltipScale`, all 11 `TextStyleClass` styles, `GuiConfig` (also wired to
   Mod Menu via `has_config_screen: true` and `SCREEN_EVENT_OPEN_CONFIG`), and
-  `GuiNote`. Hidden on `F1`, `TitleScreen`, `PauseScreen`, `ChatScreen`, and
+  `GuiNote`. Hidden on `F1`, `F3`, `TitleScreen`, `PauseScreen`, `ChatScreen`, and
   open screens.
 - **Brigadier commands and native keybinds:** `/theoneprobe` (alias `/top`),
   `/topcfg`, and `/topneed` with tab-completion and `/execute` support

@@ -235,6 +235,20 @@ priv fn hud_is_f1_hidden() -> bool needs { marrow.Core } {
     parse_bool_opt(raw, false)
 }
 
+/// Returns `true` when the F3 debug overlay is active (vanilla F3 or BetterF3).
+/// Reads the zero-copy `Ui.hud_bars()` mailbox (`HUD_BAR_FLAG_DEBUG_OPEN`) first,
+/// and checks `Ui.debug_overlay_state()` when the mailbox is unavailable.
+@budget(max_heap_allocs: 0)
+pub fn hud_is_debug_open() -> bool needs { marrow.Ui } {
+    if marrow.Ui.hud_bars() is .Some(b) {
+        return (b.flags & marrow.HUD_BAR_FLAG_DEBUG_OPEN) != 0u32
+    }
+    if marrow.Ui.debug_overlay_state() is .Some(ds) {
+        return (ds.flags & (marrow.DEBUG_STATE_OVERLAY_VISIBLE | marrow.DEBUG_STATE_SHOW_DEBUG_SCREEN)) != 0u32
+    }
+    false
+}
+
 priv fn find_block_cache(cache: [BlockCacheEntry], dim: i32, x: i32, y: i32, z: i32) -> Option<u64> {
     let i: u64 = 0u64
     while i < cache.len() {
@@ -728,8 +742,8 @@ pub fn client_render_hud(mut cli: ClientState) needs {
         return
     }
 
-    // 2. Suppress HUD on F1, TitleScreen, PauseScreen, ChatScreen, and any open container/mod screen.
-    if hud_is_f1_hidden() || marrow.Ui.gui_screen_open() {
+    // 2. Suppress HUD on F1, F3 debug overlay, TitleScreen, PauseScreen, ChatScreen, and any open screen.
+    if hud_is_f1_hidden() || hud_is_debug_open() || marrow.Ui.gui_screen_open() {
         return
     }
     let hold_down: bool = marrow.Input.keybind_down(hash_key_toggle_visible())
