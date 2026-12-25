@@ -4,10 +4,11 @@ namespace theoneprobe
 // sharp-cornered bordered overlay box (0px radius, integer GUI pixel grid).
 
 priv const TEXT_FLAGS_RICH: u8 = marrow.GLYPH_FLAG_SHADOW | marrow.GLYPH_FLAG_RICH
-priv const HEART_FULL_SPRITE: str = "minecraft:textures/gui/sprites/hud/heart/full.png"
-priv const HEART_HALF_SPRITE: str = "minecraft:textures/gui/sprites/hud/heart/half.png"
-priv const ARMOR_FULL_SPRITE: str = "minecraft:textures/gui/sprites/hud/armor_full.png"
-priv const ARMOR_HALF_SPRITE: str = "minecraft:textures/gui/sprites/hud/armor_half.png"
+priv const HEART_FULL_SPRITE: str = "minecraft:hud/heart/full"
+priv const HEART_HALF_SPRITE: str = "minecraft:hud/heart/half"
+priv const ARMOR_FULL_SPRITE: str = "minecraft:hud/armor_full"
+priv const ARMOR_HALF_SPRITE: str = "minecraft:hud/armor_half"
+priv const ENTITY_PREVIEW_PITCH_DEG: f32 = 10.0f32
 
 /// Snaps a float coordinate to the nearest integer GUI pixel (0 on non-finite).
 @budget(max_heap_allocs: 0)
@@ -79,7 +80,6 @@ pub fn draw_thick_box(
         fill_argb(sx, sy, sw, sh, fill_color_argb)
     }
     if t > 0.0f32 {
-        // Top, left, right, bottom sharp edges with zero corner overlap.
         fill_argb(sx, sy, sw, t, top_left_argb)
         if sh > t {
             fill_argb(sx, sy + sh - t, sw, t, bottom_right_argb)
@@ -170,6 +170,21 @@ priv fn node_progress_label(n: ProbeNode) -> str {
     }
 }
 
+priv fn measure_icon_stat_width(cur: i64, max_w: i32, sc: f32) -> f32 needs { marrow.Ui } {
+    if cur <= 0i64 {
+        return 0.0f32
+    }
+    if cur * 4i64 >= max_w.to_i64() {
+        let lbl: str = "${cur / 2i64}"
+        snap_px(12.0f32 * sc) + measure_rich(lbl, sc) + snap_px(2.0f32 * sc)
+    } else {
+        let icons: i64 = (cur + 1i64) / 2i64
+        let step: f32 = snap_px(8.0f32 * sc)
+        let sz: f32 = snap_px(9.0f32 * sc)
+        (icons - 1i64).to_f32() * step + sz
+    }
+}
+
 priv fn measure_all_nodes(
     info: ProbeInfo,
     cfg: TopConfig,
@@ -187,7 +202,7 @@ priv fn measure_all_nodes(
         expanded.push("")
         i += 1u64
     }
-    // Reverse topological pass: children always have index > parent (enforced by probe_push_child).
+    // Reverse topological pass: children always have index > parent.
     let ri: u64 = cnt
     while ri > 0u64 {
         ri -= 1u64
@@ -219,10 +234,15 @@ priv fn measure_all_nodes(
                 hs[ri] = snap_px(info.nodes[ri].height.to_f32() * sc)
             },
             .Entity => {
-                // Keep 0 width until GAP-TOP-02 adds `Ui.entity` so we never show an empty hole
-                // or a fake icon; `renderBlacklist` is also honored here.
-                ws[ri] = 0.0f32
-                hs[ri] = 0.0f32
+                let blocked: bool = !info.nodes[ri].text.is_empty() && is_entity_render_blacklisted(cfg, info.nodes[ri].text)
+                let has_ref: bool = info.nodes[ri].aux_id != 0u64 || info.nodes[ri].key_hash != 0u64
+                if blocked || !has_ref {
+                    ws[ri] = 0.0f32
+                    hs[ri] = 0.0f32
+                } else {
+                    ws[ri] = snap_px(info.nodes[ri].width.to_f32() * sc)
+                    hs[ri] = snap_px(info.nodes[ri].height.to_f32() * sc)
+                }
             },
             .Padding => {
                 ws[ri] = snap_px(info.nodes[ri].width.to_f32() * sc)
@@ -231,26 +251,21 @@ priv fn measure_all_nodes(
             .Progress => {
                 let fl: u8 = info.nodes[ri].flags
                 let cur: i64 = if info.nodes[ri].current < 0i64 { 0i64 } else if info.nodes[ri].current > 1_000_000_000i64 { 1_000_000_000i64 } else { info.nodes[ri].current }
-                let base_w: f32 = info.nodes[ri].width.to_f32()
-                let w_unscaled: f32 = if (fl & NODE_FLAG_LIFE_BAR) != 0u8 {
-                    if cur * 4i64 >= info.nodes[ri].width.to_i64() { 100.0f32 } else {
-                        let cw: f32 = (cur * 4i64 + 2i64).to_f32()
-                        if cw < 48.0f32 { 48.0f32 } else { cw }
-                    }
+                if (fl & (NODE_FLAG_LIFE_BAR | NODE_FLAG_ARMOR_BAR)) != 0u8 {
+                    ws[ri] = measure_icon_stat_width(cur, info.nodes[ri].width, sc)
+                    hs[ri] = if cur > 0i64 { snap_px(info.nodes[ri].height.to_f32() * sc) } else { 0.0f32 }
                 } else {
-                    base_w
+                    let w_px: f32 = snap_px(info.nodes[ri].width.to_f32() * sc)
+                    if (fl & NODE_FLAG_SHOW_TEXT) != 0u8 {
+                        let lbl: str = node_progress_label(info.nodes[ri])
+                        let tw: f32 = measure_rich(lbl, sc) + snap_px(6.0f32 * sc)
+                        if tw > w_px { w_px = tw }
+                        expanded[ri] = move lbl
+                    }
+                    ws[ri] = w_px
+                    let h_px: f32 = snap_px(info.nodes[ri].height.to_f32() * sc)
+                    hs[ri] = if (fl & NODE_FLAG_SHOW_TEXT) != 0u8 && h_px < lh + 2.0f32 { lh + 2.0f32 } else { h_px }
                 }
-                let w_px: f32 = snap_px(w_unscaled * sc)
-                if (fl & NODE_FLAG_SHOW_TEXT) != 0u8 {
-                    let lbl: str = node_progress_label(info.nodes[ri])
-                    let tw: f32 = measure_rich(lbl, sc) + snap_px(6.0f32 * sc)
-                    if tw > w_px { w_px = tw }
-                    expanded[ri] = move lbl
-                }
-                ws[ri] = w_px
-                let h_px: f32 = snap_px(info.nodes[ri].height.to_f32() * sc)
-                let needs_lh: bool = (fl & (NODE_FLAG_SHOW_TEXT | NODE_FLAG_LIFE_BAR | NODE_FLAG_ARMOR_BAR)) != 0u8
-                hs[ri] = if needs_lh && h_px < lh + 2.0f32 { lh + 2.0f32 } else { h_px }
             },
             .Tank => {
                 let w_px: f32 = snap_px(info.nodes[ri].width.to_f32() * sc)
@@ -354,60 +369,113 @@ priv fn draw_striped_bar(
     }
 }
 
-priv fn draw_icon_stat_bar(
-    id_prefix: str,
-    idx: u64,
-    current: i64,
-    max_val: i64,
+priv fn draw_fluid_sprite_rect(fluid_id: str, src: marrow.Rect, dst: marrow.Rect, tint_argb: u32) -> bool needs { marrow.Ui } {
+    if fluid_id.is_empty() {
+        return false
+    }
+    let tint_rgba: u32 = argb_to_rgba(if tint_argb == 0u32 { 0xFFFF_FFFFu32 } else { tint_argb })
+    let k1: u64 = std.hash.xxh64(fluid_still_block_sprite(fluid_id), 0u64)
+    if marrow.Ui.sprite(k1, src, dst, tint_rgba) {
+        return true
+    }
+    let k2: u64 = std.hash.xxh64(fluid_still_alt_sprite(fluid_id), 0u64)
+    marrow.Ui.sprite(k2, src, dst, tint_rgba)
+}
+
+priv fn draw_tank_bar(
+    fluid_id: str,
     x: f32,
     y: f32,
     w: f32,
     h: f32,
+    current: i64,
+    max_val: i64,
+    border_argb: u32,
+    bg_argb: u32,
+    tint_argb: u32,
+    fallback_argb: u32,
+) needs { marrow.Ui } {
+    let bt: f32 = if (border_argb >> 24u32) != 0u32 { 1.0f32 } else { 0.0f32 }
+    draw_thick_box(x, y, w, h, bt, border_argb, border_argb, bg_argb, true)
+    let inner_w: f32 = w - 2.0f32
+    let inner_h: f32 = h - 2.0f32
+    if current <= 0i64 || max_val <= 0i64 || inner_w <= 0.0f32 || inner_h <= 0.0f32 {
+        return
+    }
+    let ratio: f64 = if current >= max_val { 1.0f64 } else { current.to_f64() / max_val.to_f64() }
+    let fill_w: i32 = std.num.clamp(std.f64.floor(ratio * inner_w.to_f64()).to_i32(), 0i32, inner_w.to_i32())
+    if fill_w <= 0i32 {
+        return
+    }
+    // Tile the 16x16 first-frame fluid still sprite horizontally (matching ElementProgressRender.renderTank).
+    let src_h: f32 = if inner_h < 16.0f32 { inner_h } else { 16.0f32 }
+    let first_w: i32 = if fill_w < 16i32 { fill_w } else { 16i32 }
+    if draw_fluid_sprite_rect(
+        fluid_id,
+        marrow.rect(0.0f32, 0.0f32, first_w.to_f32(), src_h),
+        marrow.rect(x + 1.0f32, y + 1.0f32, first_w.to_f32(), inner_h),
+        tint_argb,
+    ) {
+        let pos: i32 = first_w
+        while pos < fill_w {
+            let rem: i32 = fill_w - pos
+            let seg: i32 = if rem < 16i32 { rem } else { 16i32 }
+            let _: bool = draw_fluid_sprite_rect(
+                fluid_id,
+                marrow.rect(0.0f32, 0.0f32, seg.to_f32(), src_h),
+                marrow.rect(x + 1.0f32 + pos.to_f32(), y + 1.0f32, seg.to_f32(), inner_h),
+                tint_argb,
+            )
+            pos += seg
+        }
+        return
+    }
+    // Chemicals and fluids without a registered still-sprite texture use a crisp striped bar.
+    let alt: u32 = darken_argb(darken_argb(fallback_argb))
+    let col: i32 = 0i32
+    while col < fill_w {
+        let c: u32 = if (col & 1i32) == 0i32 { fallback_argb } else { alt }
+        fill_argb(x + 1.0f32 + col.to_f32(), y + 1.0f32, 1.0f32, inner_h, c)
+        col += 1i32
+    }
+}
+
+priv fn draw_icon_stat_bar(
+    id_prefix: str,
+    idx: u64,
+    current: i64,
+    style_max_w: i32,
+    x: f32,
+    y: f32,
     sc: f32,
     is_armor: bool,
 ) needs { marrow.Ui } {
     let cur: i64 = if current < 0i64 { 0i64 } else if current > 1_000_000_000i64 { 1_000_000_000i64 } else { current }
+    if cur <= 0i64 {
+        return
+    }
     let full_key: u64 = std.hash.xxh64(if is_armor { ARMOR_FULL_SPRITE } else { HEART_FULL_SPRITE }, 0u64)
     let half_key: u64 = std.hash.xxh64(if is_armor { ARMOR_HALF_SPRITE } else { HEART_HALF_SPRITE }, 0u64)
     let sz: f32 = snap_px(9.0f32 * sc)
     let step: f32 = snap_px(8.0f32 * sc)
     let src: marrow.Rect = marrow.rect(0.0f32, 0.0f32, 9.0f32, 9.0f32)
-    let shortened: bool = (cur * 4i64).to_f32() * sc >= w
-    if shortened {
-        let ok: bool = marrow.Ui.sprite(full_key, src, marrow.rect(x, y, sz, sz), 0xFFFF_FFFFu32)
-        if ok {
-            let txt: str = "${cur / 2i64}"
-            marrow.Ui.glyph_run("${id_prefix}.n${idx}.t", txt, x + snap_px(12.0f32 * sc), y, 0u8, sc, 0xFFFF_FFFFu32, TEXT_FLAGS_RICH)
-            return
-        }
-    } else if cur > 0i64 {
-        let first_ok: bool = if cur >= 2i64 {
-            marrow.Ui.sprite(full_key, src, marrow.rect(x, y, sz, sz), 0xFFFF_FFFFu32)
-        } else {
-            marrow.Ui.sprite(half_key, src, marrow.rect(x, y, sz, sz), 0xFFFF_FFFFu32)
-        }
-        if first_ok {
-            let full_n: i64 = cur / 2i64
-            let cx: f32 = x + step
-            let i: i64 = 1i64
-            while i < full_n && i < 20i64 {
-                let _: bool = marrow.Ui.sprite(full_key, src, marrow.rect(cx, y, sz, sz), 0xFFFF_FFFFu32)
-                cx += step
-                i += 1i64
-            }
-            if full_n >= 1i64 && (cur % 2i64) != 0i64 {
-                let _: bool = marrow.Ui.sprite(half_key, src, marrow.rect(cx, y, sz, sz), 0xFFFF_FFFFu32)
-            }
-            return
-        }
+    if cur * 4i64 >= style_max_w.to_i64() {
+        let _: bool = marrow.Ui.sprite(full_key, src, marrow.rect(x, y, sz, sz), 0xFFFF_FFFFu32)
+        let txt: str = "${cur / 2i64}"
+        marrow.Ui.glyph_run("${id_prefix}.n${idx}.t", txt, x + snap_px(12.0f32 * sc), y, 0u8, sc, 0xFFFF_FFFFu32, TEXT_FLAGS_RICH)
+        return
     }
-    // Honest crisp bar fallback while GAP-TOP-10 (vanilla GUI sprite loading) is pending.
-    let fill_c: u32 = if is_armor { 0xFFB8_C4D0u32 } else { 0xFFCC_2222u32 }
-    let alt_c: u32 = if is_armor { 0xFF88_94A0u32 } else { 0xFF88_1414u32 }
-    let denom: i64 = if max_val > 0i64 { max_val } else if cur > 0i64 { cur } else { 1i64 }
-    draw_striped_bar(x, y, w, h, cur, denom, 0xFF33_3333u32, 0xAA11_1111u32, fill_c, alt_c)
-    let lbl: str = if is_armor { "Armor ${cur}" } else { "HP ${cur}" }
-    marrow.Ui.glyph_run("${id_prefix}.n${idx}.t", lbl, x + 2.0f32, y + 1.0f32, 0u8, sc, 0xFFFF_FFFFu32, TEXT_FLAGS_RICH)
+    let full_n: i64 = cur / 2i64
+    let cx: f32 = x
+    let i: i64 = 0i64
+    while i < full_n && i < 20i64 {
+        let _: bool = marrow.Ui.sprite(full_key, src, marrow.rect(cx, y, sz, sz), 0xFFFF_FFFFu32)
+        cx += step
+        i += 1i64
+    }
+    if (cur % 2i64) != 0i64 {
+        let _: bool = marrow.Ui.sprite(half_key, src, marrow.rect(cx, y, sz, sz), 0xFFFF_FFFFu32)
+    }
 }
 
 priv fn draw_bar_text(
@@ -436,10 +504,10 @@ priv fn draw_bar_text(
     marrow.Ui.glyph_run("${id_prefix}.n${idx}.t", lbl, snap_px(tx), snap_px(ty), 0u8, sc, 0xFFFF_FFFFu32, TEXT_FLAGS_RICH)
 }
 
-/// Renders `info` inside `(area_x, area_y, area_w, area_h)` using `style` and `cfg.tooltip_scale`.
+/// Renders `info` inside `(area_x, area_y, area_w, area_h)` using `style`, `cfg.tooltip_scale`,
+/// and `entity_rot_deg` for rotating 3D `Ui.entity` previews.
 /// When `publish_exclusion` is `true`, emits a HUD exclusion region for the outer box.
-/// Returns the rendered outer `marrow.Rect`.
-pub fn render_probe_overlay(
+pub fn render_probe_overlay_rot(
     id_prefix: str,
     info: ProbeInfo,
     cfg: TopConfig,
@@ -448,6 +516,7 @@ pub fn render_probe_overlay(
     area_y: f32,
     area_w: f32,
     area_h: f32,
+    entity_rot_deg: f32,
     publish_exclusion: bool,
 ) -> marrow.Rect needs { marrow.Ui } {
     if probe_info_is_empty(info) {
@@ -506,6 +575,7 @@ pub fn render_probe_overlay(
     xs[0u64] = snap_px(box_r.x + margin)
     ys[0u64] = snap_px(box_r.y + margin)
     let lh: f32 = text_line_h(sc)
+    let yaw: f32 = if std.f32.is_finite(entity_rot_deg) { entity_rot_deg } else { 0.0f32 }
 
     let i: u64 = 0u64
     while i < cnt {
@@ -625,15 +695,13 @@ pub fn render_probe_overlay(
             .Fluid => {
                 if nw > 0.0f32 && nh > 0.0f32 {
                     let c: u32 = info.nodes[i].color0_argb
-                    let still_path: str = "minecraft:textures/block/${id_path(info.nodes[i].text)}_still.png"
-                    let ok: bool = marrow.Ui.sprite(
-                        std.hash.xxh64(still_path, 0u64),
+                    let ok: bool = draw_fluid_sprite_rect(
+                        info.nodes[i].text,
                         marrow.rect(0.0f32, 0.0f32, 16.0f32, 16.0f32),
                         marrow.rect(nx, ny, nw, nh),
-                        argb_to_rgba(c),
+                        c,
                     )
                     if !ok {
-                        // Crisp flat color swatch until GAP-TOP-10 serves fluid still sprites.
                         draw_thick_box(nx, ny, nw, nh, 1.0f32, darken_argb(c), darken_argb(c), c, true)
                     }
                 }
@@ -641,9 +709,9 @@ pub fn render_probe_overlay(
             .Progress => {
                 let fl: u8 = info.nodes[i].flags
                 if (fl & NODE_FLAG_LIFE_BAR) != 0u8 {
-                    draw_icon_stat_bar(id_prefix, i, info.nodes[i].current, info.nodes[i].max_val, nx, ny, nw, nh, sc, false)
+                    draw_icon_stat_bar(id_prefix, i, info.nodes[i].current, info.nodes[i].width, nx, ny, sc, false)
                 } else if (fl & NODE_FLAG_ARMOR_BAR) != 0u8 {
-                    draw_icon_stat_bar(id_prefix, i, info.nodes[i].current, info.nodes[i].max_val, nx, ny, nw, nh, sc, true)
+                    draw_icon_stat_bar(id_prefix, i, info.nodes[i].current, info.nodes[i].width, nx, ny, sc, true)
                 } else {
                     draw_striped_bar(
                         nx, ny, nw, nh,
@@ -660,7 +728,8 @@ pub fn render_probe_overlay(
                 }
             },
             .Tank => {
-                draw_striped_bar(
+                draw_tank_bar(
+                    info.nodes[i].text,
                     nx, ny, nw, nh,
                     info.nodes[i].current,
                     info.nodes[i].max_val,
@@ -674,7 +743,23 @@ pub fn render_probe_overlay(
                 }
             },
             .Entity => {
-                // Pending GAP-TOP-02 (`Ui.entity`).
+                if nw > 0.0f32 && nh > 0.0f32 {
+                    let eid: ai.EntityId = if info.nodes[i].aux_id != 0u64 {
+                        ai.EntityId { bits: info.nodes[i].aux_id }
+                    } else {
+                        ai.ENTITY_NULL
+                    }
+                    let esc: f32 = if info.nodes[i].scale > 0.0f32 { info.nodes[i].scale * sc } else { 0.0f32 }
+                    let _: bool = marrow.Ui.entity(
+                        "${id_prefix}.n${i}",
+                        eid,
+                        info.nodes[i].key_hash,
+                        marrow.rect(nx, ny, nw, nh),
+                        esc,
+                        yaw,
+                        ENTITY_PREVIEW_PITCH_DEG,
+                    )
+                }
             },
             .Padding => {},
         }
@@ -685,4 +770,19 @@ pub fn render_probe_overlay(
         marrow.Ui.r#region("${id_prefix}.box", box_r, true)
     }
     box_r
+}
+
+/// Renders `info` inside `(area_x, area_y, area_w, area_h)` with `entity_rot_deg = 0.0`.
+pub fn render_probe_overlay(
+    id_prefix: str,
+    info: ProbeInfo,
+    cfg: TopConfig,
+    style: OverlayStyle,
+    area_x: f32,
+    area_y: f32,
+    area_w: f32,
+    area_h: f32,
+    publish_exclusion: bool,
+) -> marrow.Rect needs { marrow.Ui } {
+    render_probe_overlay_rot(id_prefix, info, cfg, style, area_x, area_y, area_w, area_h, 0.0f32, publish_exclusion)
 }

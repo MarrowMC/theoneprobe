@@ -1,7 +1,7 @@
 namespace theoneprobe
 
-// Declarative MCNT content registration (creative tab, 6 items, 2 keybinds)
-// and canonical probe-item / tag / network-channel helpers.
+// Declarative MCNT content registration (creative tab, 6 items, MITM armor
+// metadata, 2 keybinds) and canonical probe-item / tag / network-channel helpers.
 
 /// Creative tab path (`theoneprobe:probe`).
 pub const TAB_PROBE_PATH: str = "probe"
@@ -59,7 +59,7 @@ pub fn hash_key_toggle_visible() -> u64 { std.hash.xxh64("theoneprobe:toggle_vis
 @budget(max_heap_allocs: 0)
 pub fn hash_key_toggle_liquids() -> u64 { std.hash.xxh64("theoneprobe:toggle_liquids", 0u64) }
 
-/// Returns the canonical `Net` channel hash for C2S and S2C probe packets.
+/// Returns the canonical `Net` channel hash for C2S probe packets.
 @budget(max_heap_allocs: 0)
 pub fn net_channel_c2s() -> u64 { std.hash.xxh64("theoneprobe:c2s", 0u64) }
 
@@ -123,8 +123,8 @@ priv fn unbound_ingame_keybind() -> content.KeybindDef {
     }
 }
 
-/// Registers The One Probe's creative tab, 6 items, and 2 keybinds into `pack`.
-/// Harvested automatically by `marrow fuse --compile`.
+/// Registers The One Probe's creative tab, 6 items (with `MITM` armor metadata),
+/// and 2 native `TBL_KEYBIND` entries into `pack`. Harvested by `marrow fuse --compile`.
 pub fn register_content(mut pack: content.ContentPackBuilder) {
     let tab: content.CreativeTabDef = content.CreativeTabDef {
         id_hash: 0u64,
@@ -148,39 +148,63 @@ pub fn register_content(mut pack: content.ContentPackBuilder) {
     // Exact upstream 26.4_neo-17.0.1 registered items (probe_goggles is disabled upstream).
     pack.add_item_in_tab(MOD_ID, "creativeprobe", plain_item_def(1u16), MOD_ID, TAB_PROBE_PATH)
     pack.add_item_in_tab(MOD_ID, "probe", plain_item_def(1u16), MOD_ID, TAB_PROBE_PATH)
+
     // ArmorMaterials.DIAMOND helmet: 33 * 11 = 363 dur, 3 def, 2.0 toughness, 10 ench.
     pack.add_item_in_tab(MOD_ID, "diamond_helmet_probe", helmet_item_def(363u32, 3.0f32, 2.0f32, 10u16), MOD_ID, TAB_PROBE_PATH)
+    let _: bool = pack.set_item_armor_material(
+        MOD_ID,
+        "diamond_helmet_probe",
+        "minecraft:diamond",
+        "minecraft:item.armor.equip_diamond",
+        "#minecraft:repairs_diamond_armor",
+    )
+
     // ArmorMaterials.GOLD helmet: 7 * 11 = 77 dur, 2 def, 0.0 toughness, 25 ench.
     pack.add_item_in_tab(MOD_ID, "gold_helmet_probe", helmet_item_def(77u32, 2.0f32, 0.0f32, 25u16), MOD_ID, TAB_PROBE_PATH)
+    let _: bool = pack.set_item_armor_material(
+        MOD_ID,
+        "gold_helmet_probe",
+        "minecraft:gold",
+        "minecraft:item.armor.equip_gold",
+        "#minecraft:repairs_gold_armor",
+    )
+
     // ArmorMaterials.IRON helmet: 15 * 11 = 165 dur, 2 def, 0.0 toughness, 9 ench.
     pack.add_item_in_tab(MOD_ID, "iron_helmet_probe", helmet_item_def(165u32, 2.0f32, 0.0f32, 9u16), MOD_ID, TAB_PROBE_PATH)
+    let _: bool = pack.set_item_armor_material(
+        MOD_ID,
+        "iron_helmet_probe",
+        "minecraft:iron",
+        "minecraft:item.armor.equip_iron",
+        "#minecraft:repairs_iron_armor",
+    )
+
     pack.add_item_in_tab(MOD_ID, "probenote", plain_item_def(1u16), MOD_ID, TAB_PROBE_PATH)
 
-    // Keybinds (default unbound, IN_GAME context; host Controls wiring tracked by GAP-TOP-09).
+    // Native Controls-screen keybinds (default unbound, IN_GAME context).
     pack.add_keybind(MOD_ID, "toggle_visible", "key.category.theoneprobe.keys", unbound_ingame_keybind())
     pack.add_keybind(MOD_ID, "toggle_liquids", "key.category.theoneprobe.keys", unbound_ingame_keybind())
 }
 
-/// Returns `true` when `stack` is one of the 3 built-in probe helmets.
+/// Returns `true` when `h` is one of the 3 built-in probe helmets.
 @budget(max_heap_allocs: 0)
 pub fn is_builtin_probe_helmet_hash(h: u64) -> bool {
     h == hash_iron_helmet_probe() || h == hash_gold_helmet_probe() || h == hash_diamond_helmet_probe()
 }
 
-/// Returns `true` when `stack` is empty.
+/// Returns `true` when `st` is empty.
 @budget(max_heap_allocs: 0)
 pub fn stack_is_empty(st: marrow.StackHandle) -> bool {
     st.amount <= 0i64 || resource.key_is_empty(st.key)
 }
 
-/// Resolves a `StackHandle` key to its canonical `xxh64` item hash (handles both raw
-/// `xxh64` keys from live `PlayerInvSync` and packed `ResourceKey`s).
+/// Returns `st`'s canonical `xxh64` item hash, or `0` when empty.
+@budget(max_heap_allocs: 0)
 pub fn stack_item_hash(st: marrow.StackHandle) -> u64 {
     if stack_is_empty(st) { 0u64 } else { st.key.bits }
 }
 
-/// Returns `true` when `st` is considered head equipment (built-in probe helmet or
-/// `#minecraft:head_armor`; arbitrary `DataComponents.EQUIPPABLE` awaits GAP-TOP-12).
+/// Returns `true` when `st` is head equipment by tag or built-in helmet identity.
 pub fn is_head_equipment(st: marrow.StackHandle) -> bool needs { marrow.Data } {
     if stack_is_empty(st) {
         return false
@@ -191,8 +215,22 @@ pub fn is_head_equipment(st: marrow.StackHandle) -> bool needs { marrow.Data } {
     marrow.Data.tag_has(hash_tag_head_armor(), st.key)
 }
 
-/// Returns `true` when `st` enables the probe while held in either hand, matching
-/// upstream `ModItems.isProbeInHand`.
+/// Returns `true` when the stack in `player_id`'s `slot` has `DataComponents.EQUIPPABLE`
+/// targeting `EquipmentSlot.HEAD` (or is a built-in/tagged helmet when details are absent).
+pub fn is_head_equipment_in_slot(player_id: u32, slot: u16, st: marrow.StackHandle) -> bool needs { marrow.WorldRead, marrow.Data } {
+    if stack_is_empty(st) {
+        return false
+    }
+    if marrow.WorldRead.player_item_details(player_id, slot) is .Some(det) {
+        let eq: u8 = marrow.item_equippable_slot(det.flags)
+        if eq != marrow.ITEM_EQUIP_NONE {
+            return eq == marrow.ITEM_EQUIP_HEAD
+        }
+    }
+    is_head_equipment(st)
+}
+
+/// Returns `true` when `st` enables the probe while held in either hand (without slot details).
 pub fn is_probe_in_hand(st: marrow.StackHandle) -> bool needs { marrow.Data } {
     if stack_is_empty(st) {
         return false
@@ -207,6 +245,22 @@ pub fn is_probe_in_hand(st: marrow.StackHandle) -> bool needs { marrow.Data } {
     marrow.Data.tag_has(hash_tag_hasprobe(), st.key) && !is_head_equipment(st)
 }
 
+/// Returns `true` when `st` in `player_id`'s `slot` enables the probe while held in either hand,
+/// matching upstream `ModItems.isProbeInHand` including `DataComponents.EQUIPPABLE`.
+pub fn is_probe_in_hand_slot(player_id: u32, slot: u16, st: marrow.StackHandle) -> bool needs { marrow.WorldRead, marrow.Data } {
+    if stack_is_empty(st) {
+        return false
+    }
+    let h: u64 = st.key.bits
+    if h == hash_probe() || h == hash_creative_probe() {
+        return true
+    }
+    if marrow.Data.tag_has(hash_tag_hasprobe_hand(), st.key) {
+        return true
+    }
+    marrow.Data.tag_has(hash_tag_hasprobe(), st.key) && !is_head_equipment_in_slot(player_id, slot, st)
+}
+
 /// Returns `true` when `st` enables the probe while worn in the head slot.
 pub fn is_probe_helmet(st: marrow.StackHandle) -> bool needs { marrow.Data } {
     if stack_is_empty(st) {
@@ -218,13 +272,18 @@ pub fn is_probe_helmet(st: marrow.StackHandle) -> bool needs { marrow.Data } {
     marrow.Data.tag_has(hash_tag_hasprobe(), st.key)
 }
 
+/// Returns `player_id`'s selected hotbar slot index (`0..=8`), or `0` if out of range.
+pub fn player_main_hand_slot(player_id: u32) -> Option<u16> needs { marrow.WorldRead } {
+    let sel: u32 = marrow.WorldRead.player_selected_slot(player_id.to_u64())
+    if sel > marrow.PLAYER_MAX_HOTBAR_SLOT { .None } else { .Some(sel.to_u16()) }
+}
+
 /// Reads `player_id`'s currently selected main-hand stack.
 pub fn player_main_hand(player_id: u32) -> marrow.StackHandle needs { marrow.WorldRead } {
-    let sel: u32 = marrow.WorldRead.player_selected_slot(player_id.to_u64())
-    if sel > marrow.PLAYER_MAX_HOTBAR_SLOT {
+    let .Some(sel) = player_main_hand_slot(player_id) else {
         return marrow.stack_handle_empty()
     }
-    marrow.WorldRead.player_slot_get(player_id, sel.to_u16())
+    marrow.WorldRead.player_slot_get(player_id, sel)
 }
 
 /// Returns `true` when `player_id` holds `theoneprobe:creativeprobe` in either hand.
@@ -246,12 +305,14 @@ pub fn has_probe_in_main_hand(player_id: u32) -> bool needs { marrow.WorldRead }
 
 /// Returns `true` when `player_id` has a probe in main hand, offhand, or helmet slot.
 pub fn has_probe_somewhere(player_id: u32) -> bool needs { marrow.WorldRead, marrow.Data } {
-    let mh: marrow.StackHandle = player_main_hand(player_id)
-    if is_probe_in_hand(mh) {
-        return true
+    if player_main_hand_slot(player_id) is .Some(sel) {
+        let mh: marrow.StackHandle = marrow.WorldRead.player_slot_get(player_id, sel)
+        if is_probe_in_hand_slot(player_id, sel, mh) {
+            return true
+        }
     }
     let oh: marrow.StackHandle = marrow.WorldRead.player_slot_get(player_id, SLOT_OFFHAND)
-    if is_probe_in_hand(oh) {
+    if is_probe_in_hand_slot(player_id, SLOT_OFFHAND, oh) {
         return true
     }
     let head: marrow.StackHandle = marrow.WorldRead.player_slot_get(player_id, SLOT_HEAD)

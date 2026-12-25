@@ -468,7 +468,14 @@ pub fn server_save_world(mut srv: ServerState) needs { marrow.Save } {
 /// Handles `HOOK_ITEM_ACTION` for `theoneprobe:probe` and `theoneprobe:probenote`.
 /// Returns `true` when consumed (and calls `Core.cancel_event()`).
 pub fn server_on_item_action(ev: marrow.EventContext) -> bool needs { marrow.Core, marrow.Net } {
-    if (ev.flags & marrow.EV_FLAG_ENTITY_INTERACT) != 0u32 {
+    let non_use_mask: u32 = marrow.EV_FLAG_ENTITY_INTERACT
+        | marrow.EV_FLAG_ITEM_FINISH_USE
+        | marrow.EV_FLAG_ITEM_USE_TICK
+        | marrow.EV_FLAG_ITEM_RELEASE_USE
+        | marrow.EV_FLAG_USE_FIRST
+        | marrow.EV_FLAG_ITEM_STACK_ON_ME
+        | marrow.EV_FLAG_ITEM_STACK_ON_OTHER
+    if (ev.flags & non_use_mask) != 0u32 {
         return false
     }
     if ev.player_id == 0u32 {
@@ -587,7 +594,7 @@ pub fn parse_top_command(raw_text: str) -> ParsedCommand {
 
 /// Handles `HOOK_COMMAND_EXEC`, enforcing `CommandEvent.perm_level`.
 /// Returns `true` when the command belonged to `theoneprobe` (and cancels vanilla dispatch).
-pub fn server_on_command(mut srv: ServerState, cmd: marrow.CommandEvent) -> bool needs { marrow.Core, marrow.WorldRead, marrow.Save, marrow.Net } {
+pub fn server_on_command(mut srv: ServerState, cmd: marrow.CommandEvent) -> bool needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save, marrow.Net } {
     match parse_top_command(cmd.text) {
         .Ignore => false,
         .OpenConfig => {
@@ -610,15 +617,21 @@ pub fn server_on_command(mut srv: ServerState, cmd: marrow.CommandEvent) -> bool
         .SetNeed { mode } => {
             marrow.Core.cancel_event()
             if cmd.perm_level < PERM_LEVEL_SET_NEED {
-                marrow.Core.log(marrow.LogLevel.Warn, "Denied /theoneprobe need change: requires permission level 2")
+                let _: bool = marrow.WorldWrite.send_player_message(cmd.sender_id, marrow.MSG_KIND_SYSTEM, "The One Probe: permission level 2 required to change needsProbe.")
                 return true
             }
             config_set_probe_needed(mut srv.cfg, mode)
             server_broadcast_policy(srv)
+            let label: str = if mode == PROBE_NOTNEEDED { "0 (not needed)" }
+                else if mode == PROBE_NEEDED { "1 (needed)" }
+                else if mode == PROBE_NEEDEDHARD { "2 (needed, enforced)" }
+                else { "3 (needed for extended)" }
+            let _: bool = marrow.WorldWrite.send_player_message(cmd.sender_id, marrow.MSG_KIND_SYSTEM, "The One Probe: needsProbe set to ${label}.")
             true
         },
         .Invalid => {
             marrow.Core.cancel_event()
+            let _: bool = marrow.WorldWrite.send_player_message(cmd.sender_id, marrow.MSG_KIND_SYSTEM, "Usage: /theoneprobe <config|need [0..3]>")
             true
         },
     }

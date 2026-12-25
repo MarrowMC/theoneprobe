@@ -34,6 +34,8 @@ pub struct BlockCacheEntry {
     pub stamp_ms: u64
     /// Cached `ProbeMode` used for the last request (invalidates immediately on mode flip).
     pub mode: ProbeMode
+    /// Main-hand item hash used for the last request (invalidates immediately on tool swap).
+    pub held_hash: u64
     /// Cached tooltip payload (`.None` while awaiting first reply or explicitly hidden).
     pub info: Option<ProbeInfo>
 }
@@ -82,7 +84,7 @@ pub struct ClientState {
     pub screen_seen_open: bool
     /// Grace ticks after `open_local_screen` before treating `gui_screen_open == false` as closed.
     pub screen_open_grace: u8
-    /// Rotating yaw angle in degrees for 3D entity previews (ready for GAP-TOP-02).
+    /// Rotating yaw angle in degrees for 3D `Ui.entity` previews.
     pub entity_rot_deg: f32
     /// Reusable S2C receive buffer (heap-allocated once, keeps stack frames tiny).
     pub recv_buf: Vec<u8>
@@ -154,8 +156,8 @@ pub fn look_dir_from_angles(yaw_deg: f32, pitch_deg: f32) -> marrow.Vec3d {
     }
 }
 
-/// Returns vanilla default eye height offset for `flags` (exact `Attributes.SCALE`
-/// eye height awaits GAP-TOP-13).
+/// Returns the vanilla default eye height offset for `player_flags`.
+/// Used as a fallback when `WorldRead.player_eye_height` returns `.None`.
 @budget(max_heap_allocs: 0)
 pub fn approx_eye_height(player_flags: u32) -> f64 {
     if (player_flags & marrow.PLAYER_FLAG_SLEEPING) != 0u32 {
@@ -244,14 +246,15 @@ priv fn find_block_cache(cache: [BlockCacheEntry], dim: i32, x: i32, y: i32, z: 
     .None
 }
 
-priv fn upsert_block_cache(mut cache: Vec<BlockCacheEntry>, dim: i32, x: i32, y: i32, z: i32, stamp_ms: u64, mode: ProbeMode, move info: Option<ProbeInfo>) {
+priv fn upsert_block_cache(mut cache: Vec<BlockCacheEntry>, dim: i32, x: i32, y: i32, z: i32, stamp_ms: u64, mode: ProbeMode, held_hash: u64, move info: Option<ProbeInfo>) {
     if find_block_cache(cache.view_of(), dim, x, y, z) is .Some(idx) {
         cache[idx].stamp_ms = stamp_ms
         cache[idx].mode = mode
+        cache[idx].held_hash = held_hash
         cache[idx].info = move info
         return
     }
-    let entry: BlockCacheEntry = BlockCacheEntry { dim, x, y, z, stamp_ms, mode, info: move info }
+    let entry: BlockCacheEntry = BlockCacheEntry { dim, x, y, z, stamp_ms, mode, held_hash, info: move info }
     if cache.len() < MAX_BLOCK_CACHE {
         cache.push(move entry)
     } else {
@@ -361,6 +364,43 @@ pub fn client_close_screen(mut cli: ClientState) needs { marrow.Ui } {
     cli.pending_screen_ticks = 0u8
 }
 
+/// Synchronously opens `GuiConfig` in response to `SCREEN_EVENT_OPEN_CONFIG` (for example Mod Menu).
+pub fn client_open_config_from_event(mut cli: ClientState, in_world: bool) -> bool needs { marrow.Ui } {
+    if cli.active_screen != ACTIVE_SCREEN_NONE && !marrow.Ui.is_screen_suspended() {
+        cli.active_screen = ACTIVE_SCREEN_CONFIG
+        cli.pending_screen = ACTIVE_SCREEN_NONE
+        cli.pending_screen_ticks = 0u8
+        return true
+    }
+    let flags: u32 = if in_world {
+        marrow.SCREEN_FLAG_ALLOW_OVER_MENU
+    } else {
+        marrow.SCREEN_FLAG_ALLOW_OVER_MENU | marrow.SCREEN_FLAG_MENU_BG
+    }
+    if marrow.Ui.open_local_screen_ex(SCREEN_ID_CONFIG, flags) {
+        cli.active_screen = ACTIVE_SCREEN_CONFIG
+        cli.pending_screen = ACTIVE_SCREEN_NONE
+        cli.pending_screen_ticks = 0u8
+        cli.screen_seen_open = false
+        cli.screen_open_grace = 6u8
+        return true
+    }
+    false
+}
+
+/// Polls native `TBL_KEYBIND` presses (`toggle_liquids`, `toggle_visible`) when no screen is open.
+pub fn client_step_keybinds(mut cli: ClientState) needs { marrow.Input, marrow.Ui, marrow.Save } {
+    if cli.active_screen != ACTIVE_SCREEN_NONE || marrow.Ui.gui_screen_open() {
+        return
+    }
+    if marrow.Input.keybind_just_pressed(hash_key_toggle_liquids()) {
+        handle_toggle_liquids(mut cli.cfg)
+    }
+    if marrow.Input.keybind_just_pressed(hash_key_toggle_visible()) {
+        handle_toggle_visible(mut cli.cfg)
+    }
+}
+
 /// Zero-allocation screen-lifecycle and `Escape` edge-latch step.
 @budget(max_heap_allocs: 0)
 pub fn client_step_screen_state(mut cli: ClientState) needs { marrow.Input, marrow.Ui } {
@@ -369,6 +409,9 @@ pub fn client_step_screen_state(mut cli: ClientState) needs { marrow.Input, marr
     cli.prev_esc = esc
 
     if cli.active_screen != ACTIVE_SCREEN_NONE {
+        if marrow.Ui.is_screen_suspended() {
+            return
+        }
         if esc_pressed {
             client_close_screen(mut cli)
             return
@@ -412,11 +455,11 @@ pub fn client_apply_s2c(mut cli: ClientState, move pkt: S2cPacket, t_ms: u64) {
     match pkt {
         .ReturnInfo { dim, x, y, z, info } => {
             if info is .Some(pi) {
-                let prev_mode: ProbeMode = match find_block_cache(cli.block_cache.view_of(), dim, x, y, z) {
-                    .Some(i) => cli.block_cache[i].mode,
-                    .None => .Normal,
+                let (prev_mode, prev_held): (ProbeMode, u64) = match find_block_cache(cli.block_cache.view_of(), dim, x, y, z) {
+                    .Some(i) => (cli.block_cache[i].mode, cli.block_cache[i].held_hash),
+                    .None => (.Normal, 0u64),
                 }
-                upsert_block_cache(mut cli.block_cache, dim, x, y, z, t_ms, prev_mode, .Some(move pi))
+                upsert_block_cache(mut cli.block_cache, dim, x, y, z, t_ms, prev_mode, prev_held, .Some(move pi))
             }
         },
         .ReturnEntityInfo { entity_bits, uuid_hi: _, uuid_lo: _, info } => {
@@ -510,6 +553,15 @@ priv fn render_cached_or_wait_block(
     vh: f32,
     t_ms: u64,
 ) needs { marrow.Core, marrow.WorldRead, marrow.Data, marrow.Assets, marrow.Net, marrow.Ui } {
+    let held_hash: u64 = stack_item_hash(player_main_hand(marrow.LOCAL_PLAYER_ID))
+    let break_prog: f32 = if cli.cfg.show_break_progress > 0u8 {
+        match marrow.WorldRead.break_progress() {
+            .Some((bx, by, bz, p)) => if bx == x && by == y && bz == z && std.f32.is_finite(p) && p > 0.0f32 { p } else { 0.0f32 },
+            .None => 0.0f32,
+        }
+    } else {
+        0.0f32
+    }
     let timeout: u64 = cli.cfg.timeout_ms.to_u64()
     let idx_opt: Option<u64> = find_block_cache(cli.block_cache.view_of(), dim, x, y, z)
     let has_val: bool = match idx_opt {
@@ -519,40 +571,53 @@ priv fn render_cached_or_wait_block(
     if !has_val {
         let should_req: bool = match idx_opt {
             .None => true,
-            .Some(i) => t_ms >= cli.block_cache[i].stamp_ms || cli.block_cache[i].mode != mode,
+            .Some(i) => t_ms >= cli.block_cache[i].stamp_ms || cli.block_cache[i].mode != mode || cli.block_cache[i].held_hash != held_hash,
         }
         if should_req {
-            upsert_block_cache(mut cli.block_cache, dim, x, y, z, t_ms + IN_FLIGHT_BACKOFF_MS, mode, .None)
+            upsert_block_cache(mut cli.block_cache, dim, x, y, z, t_ms + IN_FLIGHT_BACKOFF_MS, mode, held_hash, .None)
             send_block_request(dim, x, y, z, face, hit, mode)
         }
         if cli.last_info is .Some(li) && t_ms < cli.last_info_ms + timeout {
-            let _: marrow.Rect = render_probe_overlay("top.hud", li, cli.cfg, cli.cfg.overlay, 0.0f32, 0.0f32, vw, vh, true)
+            let draw_li: ProbeInfo = probe_info_clone(li)
+            if break_prog > 0.0f32 { add_break_progress(mut draw_li, cli.cfg.show_break_progress, break_prog) }
+            let _: marrow.Rect = render_probe_overlay_rot("top.hud", draw_li, cli.cfg, cli.cfg.overlay, 0.0f32, 0.0f32, vw, vh, cli.entity_rot_deg, true)
             cli.last_rendered_ms = t_ms
         } else if cli.cfg.waiting_for_server_timeout_ms > 0i32
             && cli.last_rendered_ms > 0u64
             && t_ms > cli.last_rendered_ms + cli.cfg.waiting_for_server_timeout_ms.to_u64()
         {
             let wait_info: ProbeInfo = build_waiting_block_info(mut cli.catalog, cli.cfg, mode, dim, x, y, z)
-            let _: marrow.Rect = render_probe_overlay("top.hud", wait_info, cli.cfg, cli.cfg.overlay, 0.0f32, 0.0f32, vw, vh, true)
+            let draw_w: ProbeInfo = probe_info_clone(wait_info)
+            if break_prog > 0.0f32 { add_break_progress(mut draw_w, cli.cfg.show_break_progress, break_prog) }
+            let _: marrow.Rect = render_probe_overlay_rot("top.hud", draw_w, cli.cfg, cli.cfg.overlay, 0.0f32, 0.0f32, vw, vh, cli.entity_rot_deg, true)
             cli.last_info = .Some(probe_info_clone(wait_info))
             cli.last_info_ms = t_ms
             cli.last_rendered_ms = t_ms
-            upsert_block_cache(mut cli.block_cache, dim, x, y, z, t_ms, mode, .Some(move wait_info))
+            upsert_block_cache(mut cli.block_cache, dim, x, y, z, t_ms, mode, held_hash, .Some(move wait_info))
         } else if cli.last_rendered_ms == 0u64 {
             cli.last_rendered_ms = t_ms
         }
         return
     }
     let .Some(idx) = idx_opt else { return }
-    let stale: bool = t_ms > cli.block_cache[idx].stamp_ms + timeout || cli.block_cache[idx].mode != mode
+    let stale: bool = t_ms > cli.block_cache[idx].stamp_ms + timeout
+        || cli.block_cache[idx].mode != mode
+        || cli.block_cache[idx].held_hash != held_hash
     if stale {
         cli.block_cache[idx].stamp_ms = t_ms + IN_FLIGHT_BACKOFF_MS
         cli.block_cache[idx].mode = mode
+        cli.block_cache[idx].held_hash = held_hash
         send_block_request(dim, x, y, z, face, hit, mode)
     }
     if cli.block_cache[idx].info is .Some(pi) {
         let copy: ProbeInfo = probe_info_clone(pi)
-        let _: marrow.Rect = render_probe_overlay("top.hud", copy, cli.cfg, cli.cfg.overlay, 0.0f32, 0.0f32, vw, vh, true)
+        if break_prog > 0.0f32 {
+            let draw_c: ProbeInfo = probe_info_clone(copy)
+            add_break_progress(mut draw_c, cli.cfg.show_break_progress, break_prog)
+            let _: marrow.Rect = render_probe_overlay_rot("top.hud", draw_c, cli.cfg, cli.cfg.overlay, 0.0f32, 0.0f32, vw, vh, cli.entity_rot_deg, true)
+        } else {
+            let _: marrow.Rect = render_probe_overlay_rot("top.hud", copy, cli.cfg, cli.cfg.overlay, 0.0f32, 0.0f32, vw, vh, cli.entity_rot_deg, true)
+        }
         cli.last_info = .Some(move copy)
         cli.last_info_ms = t_ms
         cli.last_rendered_ms = t_ms
@@ -594,14 +659,14 @@ priv fn render_cached_or_wait_entity(
             send_entity_request(dim, eid, hit, mode)
         }
         if cli.last_info is .Some(li) && t_ms < cli.last_info_ms + timeout {
-            let _: marrow.Rect = render_probe_overlay("top.hud", li, cli.cfg, cli.cfg.overlay, 0.0f32, 0.0f32, vw, vh, true)
+            let _: marrow.Rect = render_probe_overlay_rot("top.hud", li, cli.cfg, cli.cfg.overlay, 0.0f32, 0.0f32, vw, vh, cli.entity_rot_deg, true)
             cli.last_rendered_ms = t_ms
         } else if cli.cfg.waiting_for_server_timeout_ms > 0i32
             && cli.last_rendered_ms > 0u64
             && t_ms > cli.last_rendered_ms + cli.cfg.waiting_for_server_timeout_ms.to_u64()
         {
             let wait_info: ProbeInfo = build_waiting_entity_info(mut cli.catalog, cli.cfg, mode, eid)
-            let _: marrow.Rect = render_probe_overlay("top.hud", wait_info, cli.cfg, cli.cfg.overlay, 0.0f32, 0.0f32, vw, vh, true)
+            let _: marrow.Rect = render_probe_overlay_rot("top.hud", wait_info, cli.cfg, cli.cfg.overlay, 0.0f32, 0.0f32, vw, vh, cli.entity_rot_deg, true)
             cli.last_info = .Some(probe_info_clone(wait_info))
             cli.last_info_ms = t_ms
             cli.last_rendered_ms = t_ms
@@ -620,7 +685,7 @@ priv fn render_cached_or_wait_entity(
     }
     if cli.entity_cache[idx].info is .Some(pi) {
         let copy: ProbeInfo = probe_info_clone(pi)
-        let _: marrow.Rect = render_probe_overlay("top.hud", copy, cli.cfg, cli.cfg.overlay, 0.0f32, 0.0f32, vw, vh, true)
+        let _: marrow.Rect = render_probe_overlay_rot("top.hud", copy, cli.cfg, cli.cfg.overlay, 0.0f32, 0.0f32, vw, vh, cli.entity_rot_deg, true)
         cli.last_info = .Some(move copy)
         cli.last_info_ms = t_ms
         cli.last_rendered_ms = t_ms
@@ -640,6 +705,9 @@ pub fn client_render_hud(mut cli: ClientState) needs {
 } {
     // 1. If one of our own screens is open, render it and suppress the world HUD tooltip.
     if cli.active_screen != ACTIVE_SCREEN_NONE {
+        if marrow.Ui.is_screen_suspended() {
+            return
+        }
         let esc: bool = marrow.Input.key_down(marrow.KEY_ESCAPE)
         let esc_pressed: bool = esc && !cli.prev_esc
         cli.prev_esc = esc
@@ -664,8 +732,8 @@ pub fn client_render_hud(mut cli: ClientState) needs {
     if hud_is_f1_hidden() || marrow.Ui.gui_screen_open() {
         return
     }
-    // Native `toggle_visible` keybind state awaits GAP-TOP-09 (`Input.keybind_down`).
-    if !is_hud_visibility_enabled(cli.cfg, false) {
+    let hold_down: bool = marrow.Input.keybind_down(hash_key_toggle_visible())
+    if !is_hud_visibility_enabled(cli.cfg, hold_down) {
         return
     }
 
@@ -712,7 +780,11 @@ pub fn client_render_hud(mut cli: ClientState) needs {
         let (vyaw, vpitch): (f32, f32) = marrow.Input.view_angles()
         let use_yaw: f32 = if std.f32.is_finite(vyaw) && (vyaw != 0.0f32 || vpitch != 0.0f32) { vyaw } else { yaw }
         let use_pitch: f32 = if std.f32.is_finite(vpitch) && (vyaw != 0.0f32 || vpitch != 0.0f32) { vpitch } else { pitch }
-        let eye: marrow.Vec3d = marrow.Vec3d { x: feet.x, y: feet.y + approx_eye_height(pflags), z: feet.z }
+        let eye_h: f64 = match marrow.WorldRead.player_eye_height(pid) {
+            .Some(eh) => if std.f32.is_finite(eh) && eh > 0.0f32 { eh.to_f64() } else { approx_eye_height(pflags) },
+            .None => approx_eye_height(pflags),
+        }
+        let eye: marrow.Vec3d = marrow.Vec3d { x: feet.x, y: feet.y + eye_h, z: feet.z }
         let dir: marrow.Vec3d = look_dir_from_angles(use_yaw, use_pitch)
         if marrow.WorldRead.raycast_shapes(dim, eye, dir, dist, flags) is .Some(bh) {
             if bh.block_id != 0u32 && bh.block_id != marrow.BLOCK_UNLOADED {

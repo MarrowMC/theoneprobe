@@ -82,8 +82,8 @@ pub fn on_config_reload() needs { marrow.Core, marrow.Save } {
     marrow.state_release<LiveAnchor>(move lease)
 }
 
-/// Client `.ClientTick` hook: drains S2C packets and steps screen open/close state.
-pub fn on_client_tick() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Net } {
+/// Client `.ClientTick` hook: drains S2C packets, steps screen state, and polls native keybinds.
+pub fn on_client_tick() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Net, marrow.Save } {
     let .Some(lease) = marrow.state_claim<LiveAnchor>(|| fresh_anchor()) else {
         return
     }
@@ -91,6 +91,7 @@ pub fn on_client_tick() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Net
     let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
     let _: u32 = client_drain_s2c(mut sl[0u64].client)
     client_step_screen_state(mut sl[0u64].client)
+    client_step_keybinds(mut sl[0u64].client)
     marrow.state_release<LiveAnchor>(move lease)
 }
 
@@ -217,7 +218,7 @@ pub fn on_item_action() -> bool needs { marrow.Core, marrow.Net } {
 }
 
 /// Server `.CommandExec` hook: handles `/theoneprobe`, `/top`, `/topcfg`, and `/topneed`.
-pub fn on_command_exec() -> bool needs { marrow.Core, marrow.WorldRead, marrow.Save, marrow.Net } {
+pub fn on_command_exec() -> bool needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save, marrow.Net } {
     let cmd: marrow.CommandEvent = marrow.current_command_event()
     let .Some(lease) = marrow.state_claim<LiveAnchor>(|| fresh_anchor()) else {
         return false
@@ -227,4 +228,29 @@ pub fn on_command_exec() -> bool needs { marrow.Core, marrow.WorldRead, marrow.S
     let handled: bool = server_on_command(mut sl[0u64].server, cmd)
     marrow.state_release<LiveAnchor>(move lease)
     handled
+}
+
+/// Client `.ScreenLifecycle` hook: opens `GuiConfig` on `SCREEN_EVENT_OPEN_CONFIG` (Mod Menu).
+pub fn on_screen_lifecycle() needs { marrow.Core, marrow.Ui } {
+    let .Some(ev) = marrow.Ui.screen_event() else {
+        return
+    }
+    if ev.kind != marrow.SCREEN_EVENT_OPEN_CONFIG {
+        return
+    }
+    let target: str = marrow.Core.command_text()
+    let is_self: bool = target.is_empty()
+        || target == MOD_ID
+        || ev.target_mod_hash == std.hash.xxh64(MOD_ID, 0u64)
+    if !is_self {
+        return
+    }
+    let .Some(lease) = marrow.state_claim<LiveAnchor>(|| fresh_anchor()) else {
+        return
+    }
+    ensure_valid(mut lease.value)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    let in_world: bool = (ev.flags & marrow.SCREEN_EV_IN_WORLD) != 0u32
+    let _: bool = client_open_config_from_event(mut sl[0u64].client, in_world)
+    marrow.state_release<LiveAnchor>(move lease)
 }

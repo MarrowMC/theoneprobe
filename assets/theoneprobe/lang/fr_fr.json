@@ -10,5 +10,7 @@
   "item.theoneprobe.creativeprobe": "La Sonde créative",
   "item.theoneprobe.probenote": "The One Probe: à lire",
   "itemGroup.theoneprobe.probe": "The One Probe",
-  "key.category.theoneprobe.keys": "La Sonde"
+  "key.category.theoneprobe.keys": "La Sonde",
+  "key.theoneprobe.toggle_visible": "Afficher",
+  "key.theoneprobe.toggle_liquids": "Afficher les liquides"
 }

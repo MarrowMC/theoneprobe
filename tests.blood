@@ -630,6 +630,26 @@ test "commands_perm_levels_item_actions_and_spawn_note_persistence" {
         assert server_on_item_action(ev)
         let .Some(.OpenGui { gui: g2 }) = decode_s2c(sim_last_sent_payload(sim).view_of()) else { assert false; return }
         assert g2 == GUI_CONFIG
+        sim_clear_sent(sim)
+        let non_use: [u32; 7] = [
+            marrow.EV_FLAG_ENTITY_INTERACT,
+            marrow.EV_FLAG_ITEM_FINISH_USE,
+            marrow.EV_FLAG_ITEM_USE_TICK,
+            marrow.EV_FLAG_ITEM_RELEASE_USE,
+            marrow.EV_FLAG_USE_FIRST,
+            marrow.EV_FLAG_ITEM_STACK_ON_ME,
+            marrow.EV_FLAG_ITEM_STACK_ON_OTHER,
+        ]
+        let nui: u64 = 0u64
+        while nui < 7u64 {
+            ev.item_hash = hash_probe()
+            ev.flags = non_use[nui]
+            assert !server_on_item_action(ev)
+            ev.item_hash = hash_probe_note()
+            assert !server_on_item_action(ev)
+            nui += 1u64
+        }
+        assert sim_sent_count(sim) == 0u64
 
         // First-join spawnNote grants once, survives save -> reload (no duplicate!).
         server_on_player_join(mut srv, 5u32)
@@ -885,5 +905,332 @@ test "vcat_ingest_and_all_14_hooks_end_to_end" {
         on_client_tick()
         on_world_save()
         on_player_leave()
+    }
+}
+
+test "full_parity_new_sdk_primitives_simhost" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer {
+        provide { marrow.SimHost(sim) } { on_shutdown() }
+        marrow.sim_close(move sim)
+    }
+
+    let full_box: [f32; 6] = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32]
+    marrow.sim_register_block_state(sim, 10u32, "minecraft:stone", true, marrow.BLOCK_KNOWN | marrow.BLOCK_NEEDS_TOOL, 1.5f32, full_box)
+    marrow.sim_register_block_state(sim, 11u32, "minecraft:infested_stone", true, marrow.BLOCK_KNOWN | marrow.BLOCK_INFESTED, 0.75f32, full_box)
+    marrow.sim_register_block_state(sim, 12u32, "minecraft:diamond_ore", true, marrow.BLOCK_KNOWN | marrow.BLOCK_NEEDS_TOOL, 3.0f32, full_box)
+    marrow.sim_register_block_state(sim, 13u32, "minecraft:redstone_wire[power=12]", true, marrow.BLOCK_KNOWN, 0.0f32, full_box)
+    marrow.sim_register_block_state(sim, 14u32, "minecraft:furnace[facing=north,lit=true]", true, marrow.BLOCK_KNOWN | marrow.BLOCK_ENTITY | marrow.BLOCK_NEEDS_TOOL, 3.5f32, full_box)
+    marrow.sim_register_block_state(sim, 15u32, "minecraft:brewing_stand", true, marrow.BLOCK_KNOWN | marrow.BLOCK_ENTITY, 0.5f32, full_box)
+    marrow.sim_register_block_state(sim, 16u32, "minecraft:spawner", true, marrow.BLOCK_KNOWN | marrow.BLOCK_ENTITY | marrow.BLOCK_NEEDS_TOOL, 5.0f32, full_box)
+    marrow.sim_register_block_state(sim, 17u32, "minecraft:player_head", true, marrow.BLOCK_KNOWN | marrow.BLOCK_ENTITY, 1.0f32, full_box)
+    marrow.sim_register_block_state(sim, 18u32, "minecraft:beehive[facing=north,honey_level=4]", true, marrow.BLOCK_KNOWN | marrow.BLOCK_ENTITY, 0.6f32, full_box)
+    marrow.sim_register_block_state(sim, 19u32, "minecraft:jukebox[has_record=true]", true, marrow.BLOCK_KNOWN | marrow.BLOCK_ENTITY, 2.0f32, full_box)
+    marrow.sim_register_block_state(sim, 20u32, "minecraft:chest[facing=north,type=single,waterlogged=false]", true, marrow.BLOCK_KNOWN | marrow.BLOCK_ENTITY, 2.5f32, full_box)
+    marrow.sim_register_block_state(sim, 21u32, "minecraft:lava[level=0]", true, marrow.BLOCK_KNOWN | marrow.BLOCK_FLUID_LAVA | marrow.BLOCK_FLUID_ANY | marrow.BLOCK_FLUID_SOURCE, 100.0f32, full_box)
+    marrow.sim_register_block_state(sim, 22u32, "toms_storage:inventory_connector", true, marrow.BLOCK_KNOWN | marrow.BLOCK_ENTITY, 2.0f32, full_box)
+
+    let items: [str; 8] = [
+        "minecraft:stone", "minecraft:infested_stone", "minecraft:diamond_ore",
+        "minecraft:redstone", "minecraft:lava_bucket", "minecraft:music_disc_cat",
+        "minecraft:diamond_sword", "minecraft:chest",
+    ]
+    marrow.sim_set_registry_ids(sim, std.hash.xxh64("minecraft:item", 0u64), items)
+    let fluids: [str; 2] = ["minecraft:water", "minecraft:lava"]
+    marrow.sim_set_registry_ids(sim, std.hash.xxh64("minecraft:fluid", 0u64), fluids)
+    let ents: [str; 3] = ["minecraft:wolf", "minecraft:zombie", "minecraft:item_frame"]
+    marrow.sim_set_registry_ids(sim, std.hash.xxh64("minecraft:entity_type", 0u64), ents)
+    let effs: [str; 2] = ["minecraft:speed", "minecraft:poison"]
+    marrow.sim_set_registry_ids(sim, std.hash.xxh64("minecraft:mob_effect", 0u64), effs)
+
+    // GAP-TOP-06: BlockMeta (infested host, clone item, light emission, fluid bucket, class name).
+    marrow.sim_set_block_meta(sim, 10u32, .Some(marrow.BlockMeta {
+        block_hash: std.hash.xxh64("minecraft:stone", 0u64),
+        block_item_hash: std.hash.xxh64("minecraft:stone", 0u64),
+        clone_item_hash: std.hash.xxh64("minecraft:stone", 0u64),
+        fluid_hash: 0u64, fluid_bucket_hash: 0u64, host_state_id: 10u32, light_emission: 0u8, flags: 0u8,
+    }))
+    marrow.sim_set_block_meta(sim, 11u32, .Some(marrow.BlockMeta {
+        block_hash: std.hash.xxh64("minecraft:infested_stone", 0u64),
+        block_item_hash: std.hash.xxh64("minecraft:infested_stone", 0u64),
+        clone_item_hash: std.hash.xxh64("minecraft:infested_stone", 0u64),
+        fluid_hash: 0u64, fluid_bucket_hash: 0u64, host_state_id: 10u32, light_emission: 0u8, flags: marrow.BLOCK_META_INFESTED,
+    }))
+    marrow.sim_set_block_meta(sim, 13u32, .Some(marrow.BlockMeta {
+        block_hash: std.hash.xxh64("minecraft:redstone_wire", 0u64),
+        block_item_hash: std.hash.xxh64("minecraft:redstone", 0u64),
+        clone_item_hash: std.hash.xxh64("minecraft:redstone", 0u64),
+        fluid_hash: 0u64, fluid_bucket_hash: 0u64, host_state_id: 13u32, light_emission: 0u8, flags: 0u8,
+    }))
+    marrow.sim_set_block_meta(sim, 14u32, .Some(marrow.BlockMeta {
+        block_hash: std.hash.xxh64("minecraft:furnace", 0u64),
+        block_item_hash: 0u64, clone_item_hash: 0u64,
+        fluid_hash: 0u64, fluid_bucket_hash: 0u64, host_state_id: 14u32, light_emission: 13u8, flags: 0u8,
+    }))
+    marrow.sim_set_block_class_name(sim, 14u32, "FurnaceBlock")
+    marrow.sim_set_block_meta(sim, 21u32, .Some(marrow.BlockMeta {
+        block_hash: std.hash.xxh64("minecraft:lava", 0u64),
+        block_item_hash: 0u64, clone_item_hash: 0u64,
+        fluid_hash: std.hash.xxh64("minecraft:lava", 0u64),
+        fluid_bucket_hash: std.hash.xxh64("minecraft:lava_bucket", 0u64),
+        host_state_id: 21u32, light_emission: 15u8,
+        flags: marrow.BLOCK_META_HAS_FLUID | marrow.BLOCK_META_FLUID_SOURCE,
+    }))
+    marrow.sim_set_block_class_name(sim, 21u32, "LiquidBlock")
+    marrow.sim_set_fluid_tint(sim, std.hash.xxh64("minecraft:lava", 0u64), 0x00FF_FFFFu32)
+
+    // GAP-TOP-08: MCAT mod display name for namespace differing from mod ID.
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.screen_meta.namespace_names.insert("toms_storage", "Tom's Simple Storage")
+        s.locale.insert(std.hash.xxh64("item.minecraft.redstone", 0u64), std.bytes.of_str("Redstone Dust"))
+        s.locale.insert(std.hash.xxh64("entity.minecraft.zombie", 0u64), std.bytes.of_str("Zombie"))
+        s.locale.insert(std.hash.xxh64("effect.minecraft.speed", 0u64), std.bytes.of_str("Speed"))
+        s.locale.insert(std.hash.xxh64("effect.minecraft.poison", 0u64), std.bytes.of_str("Poison"))
+        s.locale.insert(std.hash.xxh64("potion.potency.1", 0u64), std.bytes.of_str("II"))
+        s.viewport_w = 640i32
+        s.viewport_h = 360i32
+    })
+
+    // GAP-TOP-04: block_tool_check (iron pickaxe -> CAN_HARVEST on diamond ore).
+    let _: ai.EntityId = marrow.sim_add_player(sim, 2u32, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    marrow.sim_set_player_vitals(sim, 2u32, .Some(make_alive_vitals()))
+    let ore_key: resource.ResourceKey = resource.key_from_bits(std.hash.xxh64("minecraft:diamond_ore", 0u64))
+    marrow.sim_add_tag(sim, std.hash.xxh64("minecraft:mineable/pickaxe", 0u64), ore_key)
+    marrow.sim_add_tag(sim, std.hash.xxh64("minecraft:needs_iron_tool", 0u64), ore_key)
+    marrow.sim_set_block_tool_check(sim, 2u32, marrow.TOOL_SLOT_MAINHAND.to_u32(), 12u32, marrow.TOOL_CHECK_KNOWN | marrow.TOOL_CHECK_CAN_HARVEST | marrow.TOOL_CHECK_ITEM_CORRECT | marrow.TOOL_CHECK_NEEDS_TOOL)
+
+    // GAP-TOP-03: BlockEntityInfo + ContainerInfo (loot table, locked, named/distinct meta_id).
+    let be_fn: marrow.BlockEntityInfo = marrow.block_entity_info_empty()
+    be_fn.kind = marrow.BE_KIND_FURNACE
+    be_fn.flags = marrow.BE_FLAG_ACTIVE
+    be_fn.data = [400i32, 1600i32, 100i32, 200i32]
+    be_fn.type_id_len = 17u32
+    be_fn.text_len = 17u32
+    marrow.sim_set_block_entity_info(sim, 0i32, 4i32, 64i32, 0i32, be_fn, "minecraft:furnace")
+
+    let be_bs: marrow.BlockEntityInfo = marrow.block_entity_info_empty()
+    be_bs.kind = marrow.BE_KIND_BREWING_STAND
+    be_bs.data = [180i32, 400i32, 15i32, 20i32]
+    be_bs.type_id_len = 23u32
+    be_bs.text_len = 23u32
+    marrow.sim_set_block_entity_info(sim, 0i32, 5i32, 64i32, 0i32, be_bs, "minecraft:brewing_stand")
+
+    let be_sp: marrow.BlockEntityInfo = marrow.block_entity_info_empty()
+    be_sp.kind = marrow.BE_KIND_SPAWNER
+    be_sp.flags = marrow.BE_FLAG_HAS_DETAIL
+    be_sp.type_id_len = 21u32
+    be_sp.detail_len = 16u32
+    be_sp.text_len = 38u32
+    marrow.sim_set_block_entity_info(sim, 0i32, 6i32, 64i32, 0i32, be_sp, "minecraft:mob_spawner\nminecraft:zombie")
+
+    let be_sk: marrow.BlockEntityInfo = marrow.block_entity_info_empty()
+    be_sk.kind = marrow.BE_KIND_SKULL
+    be_sk.flags = marrow.BE_FLAG_HAS_DETAIL
+    be_sk.type_id_len = 15u32
+    be_sk.detail_len = 5u32
+    be_sk.text_len = 21u32
+    marrow.sim_set_block_entity_info(sim, 0i32, 7i32, 64i32, 0i32, be_sk, "minecraft:skull\nMcJty")
+
+    let be_bh: marrow.BlockEntityInfo = marrow.block_entity_info_empty()
+    be_bh.kind = marrow.BE_KIND_BEEHIVE
+    be_bh.data = [2i32, 4i32, 1i32, 0i32]
+    be_bh.type_id_len = 17u32
+    be_bh.text_len = 17u32
+    marrow.sim_set_block_entity_info(sim, 0i32, 8i32, 64i32, 0i32, be_bh, "minecraft:beehive")
+
+    let be_jb: marrow.BlockEntityInfo = marrow.block_entity_info_empty()
+    be_jb.kind = marrow.BE_KIND_JUKEBOX
+    be_jb.data = [1i32, 1i32, 100i32, 0i32]
+    be_jb.extra_hash = std.hash.xxh64("minecraft:music_disc_cat", 0u64)
+    be_jb.type_id_len = 17u32
+    be_jb.text_len = 17u32
+    marrow.sim_set_block_entity_info(sim, 0i32, 9i32, 64i32, 0i32, be_jb, "minecraft:jukebox")
+
+    // Unopened loot chest at (10, 64, 0), locked chest at (11, 64, 0), named-items chest at (12, 64, 0).
+    marrow.sim_set_container(sim, 0i32, 10i32, 64i32, 0i32, 27u32, marrow.CONTAINER_FLAG_HAS_LOOT_TABLE, "minecraft:chests/simple_dungeon")
+    marrow.sim_set_container(sim, 0i32, 11i32, 64i32, 0i32, 27u32, marrow.CONTAINER_FLAG_LOCKED, "")
+    marrow.sim_set_container_slot(sim, 0i32, 11i32, 64i32, 0i32, 0u16, make_stack("minecraft:diamond_sword", 1i64), "Secret Blade", 1i64, true, true)
+    marrow.sim_set_container(sim, 0i32, 12i32, 64i32, 0i32, 27u32, marrow.CONTAINER_FLAG_CAN_OPEN, "")
+    let sw1: marrow.StackHandle = make_stack("minecraft:diamond_sword", 1i64)
+    sw1.aux_val = 101u64
+    let sw2: marrow.StackHandle = make_stack("minecraft:diamond_sword", 1i64)
+    sw2.aux_val = 202u64
+    marrow.sim_set_container_slot(sim, 0i32, 12i32, 64i32, 0i32, 0u16, sw1, "Excalibur", 1i64, true, true)
+    marrow.sim_set_container_slot(sim, 0i32, 12i32, 64i32, 0i32, 1u16, sw2, "Durandal", 1i64, true, true)
+
+    // GAP-TOP-11: sided weak/strong redstone.
+    marrow.sim_set_redstone_signal(sim, 0i32, 4i32, 64i32, 0i32, prim.FACE_NORTH, 9u8, 4u8)
+
+    // GAP-TOP-01: EntityDetails + EntityEffect + display name + username_for_uuid + ItemFrame.
+    let wolf_id: ai.EntityId = ai.EntityId.from_parts(501u32, 1u32)
+    let wd: marrow.EntityDetails = marrow.entity_details_empty()
+    wd.flags = marrow.ED_FLAG_LIVING | marrow.ED_FLAG_MOB | marrow.ED_FLAG_TAMABLE | marrow.ED_FLAG_TAMED | marrow.ED_FLAG_AGEABLE | marrow.ED_FLAG_HAS_OWNER | marrow.ED_FLAG_HAS_COLLAR
+    wd.health = 18.0f32
+    wd.max_health = 40.0f32
+    wd.armor = 6u32
+    wd.age = -400i32
+    wd.owner_uuid_hi = 0x55u64
+    wd.owner_uuid_lo = 0x66u64
+    wd.collar_color = 11u8
+    marrow.sim_set_entity_details(sim, wolf_id, .Some(wd))
+    marrow.sim_set_entity_display_name(sim, wolf_id, "Barnaby")
+    marrow.sim_set_username_for_uuid(sim, 0x55u64, 0x66u64, "Steve")
+    let weffs: [marrow.EntityEffect; 2] = [
+        marrow.EntityEffect { effect_hash: std.hash.xxh64("minecraft:speed", 0u64), amplifier: 1i32, duration_ticks: 600i32, flags: marrow.ENTITY_EFFECT_FLAG_BENEFICIAL },
+        marrow.EntityEffect { effect_hash: std.hash.xxh64("minecraft:poison", 0u64), amplifier: 0i32, duration_ticks: 200i32, flags: 0u32 },
+    ]
+    marrow.sim_set_entity_effects(sim, wolf_id, weffs)
+
+    let frame_id: ai.EntityId = provide { marrow.SimHost(sim) } {
+        marrow.WorldWrite.spawn_entity(0u32, 0i32, marrow.Vec3d { x: 0.0f64, y: 65.0f64, z: 2.0f64 }, 0.25f32, 0.5f32, 0.0f32)
+    }
+    let fd: marrow.EntityDetails = marrow.entity_details_empty()
+    fd.flags = marrow.ED_FLAG_IS_ITEM_FRAME
+    fd.item_rotation = 5u8
+    marrow.sim_set_entity_details(sim, frame_id, .Some(fd))
+    marrow.sim_set_entity_item(sim, frame_id, marrow.ENTITY_HAND_MAIN, make_stack("minecraft:diamond_sword", 1i64))
+
+    let cat: CatalogCache = CatalogCache.new()
+    let cfg: TopConfig = TopConfig.default()
+    provide { marrow.SimHost(sim) } {
+        marrow.WorldWrite.set_block(0i32, 1i32, 64i32, 0i32, 11u32)
+        marrow.WorldWrite.set_block(0i32, 2i32, 64i32, 0i32, 12u32)
+        marrow.WorldWrite.set_block(0i32, 3i32, 64i32, 0i32, 13u32)
+        marrow.WorldWrite.set_block(0i32, 4i32, 64i32, 0i32, 14u32)
+        marrow.WorldWrite.set_block(0i32, 5i32, 64i32, 0i32, 15u32)
+        marrow.WorldWrite.set_block(0i32, 6i32, 64i32, 0i32, 16u32)
+        marrow.WorldWrite.set_block(0i32, 7i32, 64i32, 0i32, 17u32)
+        marrow.WorldWrite.set_block(0i32, 8i32, 64i32, 0i32, 18u32)
+        marrow.WorldWrite.set_block(0i32, 9i32, 64i32, 0i32, 19u32)
+        marrow.WorldWrite.set_block(0i32, 10i32, 64i32, 0i32, 20u32)
+        marrow.WorldWrite.set_block(0i32, 11i32, 64i32, 0i32, 20u32)
+        marrow.WorldWrite.set_block(0i32, 12i32, 64i32, 0i32, 20u32)
+        marrow.WorldWrite.set_block(0i32, 13i32, 64i32, 0i32, 21u32)
+        marrow.WorldWrite.set_block(0i32, 14i32, 64i32, 0i32, 22u32)
+
+        // Infested stone disguised in NORMAL, revealed in DEBUG.
+        let .Some(inf_n) = build_block_probe_info(mut cat, cfg, 2u32, .Normal, 0i32, 1i32, 64i32, 0i32, prim.FACE_NORTH) else { assert false; return }
+        assert info_has_text(inf_n, "Stone") && !info_has_text(inf_n, "Infested")
+        let .Some(inf_d) = build_block_probe_info(mut cat, cfg, 2u32, .Debug, 0i32, 1i32, 64i32, 0i32, prim.FACE_NORTH) else { assert false; return }
+        assert info_has_text(inf_d, "Infested")
+
+        // Diamond ore harvestable with iron pickaxe (green checkmark u=0, no "(level Iron)").
+        let .Some(ore_ok) = build_block_probe_info(mut cat, cfg, 2u32, .Normal, 0i32, 2i32, 64i32, 0i32, prim.FACE_NORTH) else { assert false; return }
+        assert info_has_text(ore_ok, "{=o=}Pickaxe") && !info_has_text(ore_ok, "level Iron")
+
+        // Redstone wire uses clone_item_hash (minecraft:redstone) + localized "Redstone Dust".
+        let .Some(rw) = build_block_probe_info(mut cat, cfg, 2u32, .Normal, 0i32, 3i32, 64i32, 0i32, prim.FACE_UP) else { assert false; return }
+        assert info_has_text(rw, "Redstone Dust") && info_has_text(rw, "12")
+
+        // Furnace + DEBUG (Class, Power W/S, Light: 13, TE: minecraft:furnace, Cook 50%, Fuel: 20s).
+        let .Some(fn_d) = build_block_probe_info(mut cat, cfg, 2u32, .Debug, 0i32, 4i32, 64i32, 0i32, prim.FACE_NORTH) else { assert false; return }
+        assert info_has_text(fn_d, "FurnaceBlock") && info_has_text(fn_d, "Power W: {=i=}9{=l=}, S: {=i=}4")
+        assert info_has_text(fn_d, "{=l=}Light: {=i=}13") && info_has_text(fn_d, "minecraft:furnace")
+        assert info_has_text(fn_d, "Cook ") && info_has_text(fn_d, "20s")
+
+        // Brewing stand, spawner, skull, beehive, jukebox.
+        let .Some(bs) = build_block_probe_info(mut cat, cfg, 2u32, .Normal, 0i32, 5i32, 64i32, 0i32, prim.FACE_NORTH) else { assert false; return }
+        assert info_has_text(bs, "15") && info_has_text(bs, "180 ticks")
+        let .Some(sp) = build_block_probe_info(mut cat, cfg, 2u32, .Normal, 0i32, 6i32, 64i32, 0i32, prim.FACE_NORTH) else { assert false; return }
+        assert info_has_text(sp, "Zombie")
+        let .Some(sk) = build_block_probe_info(mut cat, cfg, 2u32, .Normal, 0i32, 7i32, 64i32, 0i32, prim.FACE_NORTH) else { assert false; return }
+        assert info_has_text(sk, "McJty")
+        let .Some(bh) = build_block_probe_info(mut cat, cfg, 2u32, .Normal, 0i32, 8i32, 64i32, 0i32, prim.FACE_NORTH) else { assert false; return }
+        assert info_has_text(bh, "2 / 3") && info_has_text(bh, "4 / 5") && info_has_text(bh, "Sedated")
+        let .Some(jb) = build_block_probe_info(mut cat, cfg, 2u32, .Normal, 0i32, 9i32, 64i32, 0i32, prim.FACE_NORTH) else { assert false; return }
+        assert info_has_text(jb, "(Playing)")
+
+        // Loot chest (not leaked in EXTENDED, ID shown in DEBUG), locked chest (not leaked), named swords (not merged).
+        let .Some(lt_e) = build_block_probe_info(mut cat, cfg, 2u32, .Extended, 0i32, 10i32, 64i32, 0i32, prim.FACE_NORTH) else { assert false; return }
+        assert info_has_text(lt_e, "Loot hasn't resolved yet!") && !info_has_text(lt_e, "simple_dungeon")
+        let .Some(lt_d) = build_block_probe_info(mut cat, cfg, 2u32, .Debug, 0i32, 10i32, 64i32, 0i32, prim.FACE_NORTH) else { assert false; return }
+        assert info_has_text(lt_d, "simple_dungeon")
+        let .Some(lk) = build_block_probe_info(mut cat, cfg, 2u32, .Extended, 0i32, 11i32, 64i32, 0i32, prim.FACE_NORTH) else { assert false; return }
+        assert info_has_text(lk, "Locked") && !info_has_text(lk, "Secret Blade")
+        let .Some(nm) = build_block_probe_info(mut cat, cfg, 2u32, .Extended, 0i32, 12i32, 64i32, 0i32, prim.FACE_NORTH) else { assert false; return }
+        assert info_has_text(nm, "Excalibur") && info_has_text(nm, "Durandal")
+
+        // Lava bucket + tint 0xFFFFFFFF, and MCAT mod name "Tom's Simple Storage".
+        let .Some(lv) = build_block_probe_info(mut cat, cfg, 2u32, .Normal, 0i32, 13i32, 64i32, 0i32, prim.FACE_UP) else { assert false; return }
+        assert info_has_text(lv, "minecraft:lava_bucket")
+        let .Some(ts) = build_block_probe_info(mut cat, cfg, 2u32, .Normal, 0i32, 14i32, 64i32, 0i32, prim.FACE_NORTH) else { assert false; return }
+        assert info_has_text(ts, "Tom's Simple Storage")
+
+        // Entity: tamed baby wolf with owner, blue collar, Speed II (OK) & Poison (ERROR), and Ui.entity draw!
+        let wei: marrow.EntityInfo = marrow.EntityInfo {
+            type_hash: std.hash.xxh64("minecraft:wolf", 0u64),
+            dim: 0i32, flags: 0u32,
+            pos: marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 2.0f64 },
+            vel: marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 },
+            bb_min: marrow.Vec3d { x: -0.3f64, y: 64.0f64, z: 1.7f64 },
+            bb_max: marrow.Vec3d { x: 0.3f64, y: 64.85f64, z: 2.3f64 },
+            yaw: 0.0f32, pitch: 0.0f32, health: 18.0f32,
+        }
+        let .Some(wi) = build_entity_probe_info(mut cat, cfg, .Extended, wolf_id, wei) else { assert false; return }
+        assert info_has_text(wi, "Barnaby") && info_has_text(wi, "18 / 40") && info_has_text(wi, "20s")
+        assert info_has_text(wi, "Steve") && info_has_text(wi, "blue")
+        assert info_has_text(wi, "{=o=}Speed II (0:30)") && info_has_text(wi, "{=e=}Poison (0:10)")
+        let _: marrow.Rect = render_probe_overlay_rot("top.test", wi, cfg, cfg.overlay, 0.0f32, 0.0f32, 640.0f32, 360.0f32, 45.0f32, false)
+        let ent_draws: u64 = std.sync.Shared.with_mutex<marrow.SimState, u64>(sim, |mut s: marrow.SimState| -> u64 {
+            s.ui_entity_draws.len()
+        })
+        assert ent_draws == 1u64
+
+        // ItemFrame item + rotation.
+        let fei: marrow.EntityInfo = wei
+        fei.type_hash = std.hash.xxh64("minecraft:item_frame", 0u64)
+        fei.health = 0.0f32
+        let .Some(fi) = build_entity_probe_info(mut cat, cfg, .Extended, frame_id, fei) else { assert false; return }
+        assert info_has_text(fi, "Diamond Sword") && info_has_text(fi, "Rotation: ") && info_has_text(fi, "5")
+
+        // GAP-TOP-12: 3rd-party item tagged `hasprobe` with `ITEM_EQUIP_HEAD` rejected in hand, accepted on head.
+        let custom_hat: str = "demo:visor"
+        let hat_key: resource.ResourceKey = resource.key_from_bits(std.hash.xxh64(custom_hat, 0u64))
+        marrow.sim_add_tag(sim, hash_tag_hasprobe(), hat_key)
+        assert marrow.WorldWrite.set_player_slot(2u32, 0u16, make_stack(custom_hat, 1i64))
+        let det: marrow.ItemDetails = marrow.item_details_empty()
+        det.flags = marrow.ITEM_EQUIP_HEAD.to_u32() << marrow.ITEM_FLAG_EQUIP_SLOT_SHIFT
+        let sid: marrow.SimItemDetails = marrow.SimItemDetails {
+            details: det,
+            enchantments: Vec.new<marrow.ItemEnchantment>(),
+            display_name: "Visor",
+            custom_name: "",
+            book_title: "",
+            book_author: "",
+            lore: Vec.new<str>(),
+            pages: Vec.new<str>(),
+            custom_data: "",
+        }
+        marrow.sim_set_player_item_details(sim, 2u32, 0u16, move sid)
+        assert !has_probe_somewhere(2u32)
+        assert marrow.WorldWrite.set_player_slot(2u32, SLOT_HEAD, make_stack(custom_hat, 1i64))
+        assert has_probe_somewhere(2u32)
+
+        // GAP-TOP-09: native keybind_just_pressed toggles liquids & visibility; OPEN_CONFIG opens GuiConfig.
+        on_init()
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+            marrow.sim_tap_keybind(mut s, hash_key_toggle_liquids())
+        })
+        on_client_tick()
+        assert load_config().show_liquids
+
+        marrow.sim_set_screen_event(sim, .Some(marrow.ScreenLifecycleEvent {
+            kind: marrow.SCREEN_EVENT_OPEN_CONFIG,
+            screen_kind: marrow.SCREEN_KIND_MARROW,
+            flags: marrow.SCREEN_EV_IN_WORLD,
+            width: 0u16, height: 0u16, class_hash: 0u64, parent_class_hash: 0u64,
+            target_mod_hash: std.hash.xxh64(MOD_ID, 0u64),
+        }))
+        on_screen_lifecycle()
+        marrow.sim_set_screen_event(sim, .None)
+        sim_clear_ui(sim)
+        on_hud_2d()
+        assert sim_tree_has(sim, "top.cfg.screen")
+
+        // GAP-TOP-05 & GAP-TOP-13: break_progress and player_eye_height.
+        marrow.sim_set_break_progress(sim, .Some((2i32, 64i32, 0i32, 0.45f32)))
+        assert marrow.WorldRead.break_progress().is_some()
+        marrow.sim_set_player_eye_height(sim, 2u32, .Some(1.27f32))
+        assert (marrow.WorldRead.player_eye_height(2u32) ?? 0.0f32) > 1.2f32
     }
 }

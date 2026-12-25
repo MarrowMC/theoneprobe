@@ -238,7 +238,7 @@ pub fn make_desc_id(prefix: str, id: str) -> str {
 }
 
 /// Formats a registry path like `"redstone_wire"` as `"Redstone Wire"` only when
-/// neither `Assets.localize` nor `VCAT` has an entry (until GAP-TOP-07 lands).
+/// neither `Assets.localize` (active locale + `.clot`) nor `VCAT` has an entry.
 pub fn humanize_path_fallback(id: str) -> str {
     let p: str = id_path(id)
     let raw: [u8] = p
@@ -325,7 +325,7 @@ pub fn resolve_fluid_name(cat: CatalogCache, fluid_id: str, fluid_hash: u64) -> 
     }
 }
 
-/// Resolves an entity type's display name via `Assets.localize`, then path fallback (GAP-TOP-07).
+/// Resolves an entity type's display name via `Assets.localize`, then path fallback.
 pub fn resolve_entity_type_name(entity_id: str) -> str needs { marrow.Assets } {
     if localize_key(make_desc_id("entity", entity_id)) is .Some(loc) {
         return loc
@@ -333,17 +333,108 @@ pub fn resolve_entity_type_name(entity_id: str) -> str needs { marrow.Assets } {
     humanize_path_fallback(entity_id)
 }
 
-/// Resolves a mod display name from a resource namespace.
-/// Uses upstream's `StringUtils.capitalize(ns)` fallback until GAP-TOP-08 adds
-/// `Core.mod_name_for_namespace` (no hardcoded third-party mod table).
-pub fn resolve_mod_name(ns: str) -> str {
-    if ns.is_empty() || ns == "minecraft" {
-        "Minecraft"
-    } else if ns == MOD_ID {
-        "The One Probe"
-    } else {
-        capitalize_ascii(ns)
+/// Resolves a mod display name from a resource namespace via `Core.mod_name_for_namespace`
+/// (backed by the live `MCAT`/`MMET` catalog), falling back to capitalized `ns` like upstream.
+pub fn resolve_mod_name(ns: str) -> str needs { marrow.Core } {
+    let key: str = if ns.is_empty() { "minecraft" } else { ns.clone() }
+    let buf: [u8; 256] = [0u8; 256]
+    let n: i64 = marrow.Core.mod_name_for_namespace(key, mut buf)
+    if n > 0i64 {
+        let len: u64 = if n.to_u64() <= 256u64 { n.to_u64() } else { 256u64 }
+        let sl: [u8] = buf[0u64..len]
+        if std.bytes.is_valid_utf8(sl) {
+            let s: str = slice_to_str_safe(sl)
+            if !s.is_empty() {
+                return s
+            }
+        }
     }
+    if key == "minecraft" {
+        "Minecraft"
+    } else {
+        capitalize_ascii(key)
+    }
+}
+
+/// Resolves an item stack's hover name for `(item_hash, meta_id)`, preferring
+/// `WorldRead.item_text_for` when `meta_id` is non-zero and valid (custom names, potions, etc.).
+pub fn resolve_stack_hover_name(cat: CatalogCache, item_id: str, item_hash: u64, meta_id: u32) -> str needs { marrow.WorldRead, marrow.Assets } {
+    if item_hash != 0u64 && meta_id != 0u32 && meta_id != META_ID_INVALID {
+        let buf: [u8; 256] = [0u8; 256]
+        let n: u32 = marrow.WorldRead.item_text_for(item_hash, meta_id, marrow.ITEM_TEXT_DISPLAY_NAME, 0u32, mut buf)
+        if n > 0u32 {
+            let len: u64 = if n.to_u64() <= 256u64 { n.to_u64() } else { 256u64 }
+            let sl: [u8] = buf[0u64..len]
+            if std.bytes.is_valid_utf8(sl) {
+                let s: str = slice_to_str_safe(sl)
+                if !s.is_empty() {
+                    return s
+                }
+            }
+        }
+    }
+    resolve_item_name(cat, item_id, item_hash)
+}
+
+/// Returns the serialized Minecraft `DyeColor` name for ordinal `0..=15`, or `""` if invalid.
+pub fn dye_color_name(ordinal: u8) -> str {
+    match ordinal {
+        0u8 => "white",
+        1u8 => "orange",
+        2u8 => "magenta",
+        3u8 => "light_blue",
+        4u8 => "yellow",
+        5u8 => "lime",
+        6u8 => "pink",
+        7u8 => "gray",
+        8u8 => "light_gray",
+        9u8 => "cyan",
+        10u8 => "purple",
+        11u8 => "blue",
+        12u8 => "brown",
+        13u8 => "green",
+        14u8 => "red",
+        15u8 => "black",
+        _ => "",
+    }
+}
+
+/// Resolves the canonical still-fluid block-texture sprite path for `fluid_id`
+/// (stripping a leading `flowing_` segment when present).
+pub fn fluid_still_block_sprite(fluid_id: str) -> str {
+    let ns: str = id_namespace(fluid_id)
+    let p: str = id_path(fluid_id)
+    let base: str = if p.starts_with("flowing_") {
+        let rb: [u8] = p
+        slice_to_str_safe(rb[8u64..rb.len()])
+    } else {
+        p
+    }
+    "${ns}:textures/block/${base}_still.png"
+}
+
+/// Resolves the alternate `textures/fluid/<name>_still.png` sprite path for modded fluids.
+pub fn fluid_still_alt_sprite(fluid_id: str) -> str {
+    let ns: str = id_namespace(fluid_id)
+    let p: str = id_path(fluid_id)
+    let base: str = if p.starts_with("flowing_") {
+        let rb: [u8] = p
+        slice_to_str_safe(rb[8u64..rb.len()])
+    } else {
+        p
+    }
+    "${ns}:textures/fluid/${base}_still.png"
+}
+
+/// Returns the `0xAARRGGBB` sprite tint for `fluid_hash` via `Data.fluid_tint`
+/// (defaulting to opaque white `0xFFFFFFFF` when untinted/unknown).
+pub fn resolve_fluid_tint_argb(fluid_hash: u64) -> u32 needs { marrow.Data } {
+    if fluid_hash != 0u64 {
+        if marrow.Data.fluid_tint(fluid_hash) is .Some(rgb) {
+            return 0xFF00_0000u32 | (rgb & 0x00FF_FFFFu32)
+        }
+    }
+    0xFFFF_FFFFu32
 }
 
 /// Returns `true` when `item_hash` is known to be a registered `minecraft:item`.

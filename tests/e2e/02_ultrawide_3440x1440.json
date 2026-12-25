@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "id": "theoneprobe_working_slice",
-  "title": "The One Probe - Working Slice Live 26.4.1 E2E",
-  "description": "Verifies creative tab icons, recipes/tags loading, live HUD inspection (diamond ore, debug probe, wheat growth, chest normal vs sneaking, redstone, note block, cow, water), GuiNote and GuiConfig clicks, /top config, and Pause/Chat/F1 suppression.",
+  "id": "02_ultrawide_3440x1440",
+  "title": "The One Probe - Ultrawide 3440x1440 (guiScale 3)",
+  "description": "Verifies HUD placement, pixel-snapped bevels, rich-text measurement, 3D Ui.entity previews, vanilla heart/armor sprites, tinted fluid sprites, mining progress, 3D worn helmet, GuiNote, GuiConfig presets/anchors/scale, and HUD suppression at 3440x1440 (guiScale 3, 1147x480 GUI space).",
   "mods": [
     "theoneprobe"
   ],
@@ -24,28 +24,27 @@
     "Command failed (result=0): /kill @e",
     "Command failed (result=0): fill ",
     "Command failed (result=0): /setblock ",
-    "Command failed (result=0): /top ",
-    "Command failed (result=0): /theoneprobe ",
-    "Command failed (result=0): /topcfg",
-    "Command failed (result=0): /topneed"
+    "Command failed (result=0): /data "
   ],
   "seed": "0x6D6172726F77",
   "seed_u64": 120265299357559,
   "viewport": [
-    1280,
-    720
+    3440,
+    1440
   ],
-  "gui_scale": 2,
+  "gui_scale": 3,
   "env": {
     "ALSOFT_DRIVERS": "null"
   },
   "options": {
+    "version": 5141,
+    "onboardAccessibility": false,
     "tutorialStep": "none",
     "narrator": 0,
     "soundCategory_master": 0,
-    "guiScale": 2,
-    "overrideWidth": 1280,
-    "overrideHeight": 720,
+    "guiScale": 3,
+    "overrideWidth": 3440,
+    "overrideHeight": 1440,
     "renderClouds": "false",
     "graphicsMode": 1,
     "bobView": false,
@@ -54,7 +53,7 @@
     "pauseOnLostFocus": false
   },
   "world": {
-    "name": "top_e2e",
+    "name": "top_uw_3440",
     "preset": "superflat",
     "mode": "creative",
     "cheats": true,
@@ -115,38 +114,6 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/gamerule spawn_phantoms false"
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "cmd",
-        "text": "/gamerule spawn_wandering_traders false"
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "cmd",
-        "text": "/gamerule spawn_patrols false"
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "cmd",
-        "text": "/gamerule immediate_respawn true"
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "cmd",
         "text": "/time set 6000"
       }
     },
@@ -197,13 +164,31 @@
         "type": "fill_blocks",
         "min": [
           -12,
-          63,
-          -12
+          62,
+          -8
         ],
         "max": [
-          16,
+          14,
+          62,
+          8
+        ],
+        "id": "minecraft:stone"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "fill_blocks",
+        "min": [
+          -12,
           63,
-          12
+          -8
+        ],
+        "max": [
+          14,
+          63,
+          8
         ],
         "id": "minecraft:smooth_stone"
       }
@@ -216,14 +201,21 @@
         "min": [
           -12,
           64,
-          -12
+          -8
         ],
         "max": [
-          16,
+          14,
           72,
-          12
+          8
         ],
         "id": "minecraft:air"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 6
       }
     },
     {
@@ -239,7 +231,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/setblock 2 63 3 minecraft:farmland[moisture=7]"
+        "text": "/setblock 3 64 3 minecraft:chest[facing=north]"
       }
     },
     {
@@ -247,7 +239,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/setblock 2 64 3 minecraft:wheat[age=3]"
+        "text": "/item replace block 3 64 3 container.0 with minecraft:diamond 12"
       }
     },
     {
@@ -255,7 +247,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/setblock 3 63 3 minecraft:farmland[moisture=7]"
+        "text": "/item replace block 3 64 3 container.1 with minecraft:diamond_sword[custom_name=\"Excalibur\",enchantments={\"minecraft:sharpness\":5}] 1"
       }
     },
     {
@@ -263,7 +255,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/setblock 3 64 3 minecraft:wheat[age=7]"
+        "text": "/setblock 6 65 3 minecraft:furnace[facing=north,lit=true]"
       }
     },
     {
@@ -271,7 +263,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/setblock 5 64 3 minecraft:chest[facing=north]"
+        "text": "/item replace block 6 65 3 container.0 with minecraft:raw_iron 8"
       }
     },
     {
@@ -279,7 +271,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/item replace block 5 64 3 container.0 with minecraft:diamond 4"
+        "text": "/item replace block 6 65 3 container.1 with minecraft:coal 8"
       }
     },
     {
@@ -287,7 +279,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/item replace block 5 64 3 container.1 with minecraft:diamond 6"
+        "text": "/setblock 9 63 3 minecraft:water"
       }
     },
     {
@@ -295,7 +287,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/item replace block 5 64 3 container.2 with minecraft:apple 3"
+        "text": "/setblock 11 63 3 minecraft:lava"
       }
     },
     {
@@ -303,7 +295,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/setblock 7 64 4 minecraft:redstone_block"
+        "text": "/summon minecraft:cow -2.5 64 -3.5 {NoAI:1b,Rotation:[0f,0f]}"
       }
     },
     {
@@ -311,7 +303,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/setblock 7 64 3 minecraft:redstone_wire"
+        "text": "/setblock -6 67 -4 minecraft:smooth_stone"
       }
     },
     {
@@ -319,7 +311,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/setblock 8 64 3 minecraft:repeater[delay=3,facing=north]"
+        "text": "/summon minecraft:zombie -5.5 64 -3.5 {NoAI:1b,Rotation:[0f,0f],Tags:[\"uwz\"],equipment:{head:{id:\"minecraft:iron_helmet\",count:1},chest:{id:\"minecraft:iron_chestplate\",count:1}}}"
       }
     },
     {
@@ -327,31 +319,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/setblock 9 65 3 minecraft:note_block[instrument=harp,note=6]"
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "cmd",
-        "text": "/setblock 11 62 3 minecraft:stone"
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "cmd",
-        "text": "/setblock 11 63 3 minecraft:water"
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "cmd",
-        "text": "/summon minecraft:cow -3.5 64 3.5 {NoAI:1b,Rotation:[180f,0f]}"
+        "text": "/effect give @e[tag=uwz] minecraft:speed 120 1 true"
       }
     },
     {
@@ -375,7 +343,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/item replace entity @p hotbar.3 with theoneprobe:probenote 1"
+        "text": "/item replace entity @p hotbar.4 with minecraft:iron_pickaxe 1"
       }
     },
     {
@@ -383,63 +351,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/item replace entity @p hotbar.4 with theoneprobe:iron_helmet_probe 1"
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "cmd",
-        "text": "/item replace entity @p hotbar.5 with theoneprobe:gold_helmet_probe 1"
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "cmd",
-        "text": "/item replace entity @p hotbar.6 with theoneprobe:diamond_helmet_probe 1"
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "cmd",
-        "text": "/recipe give @p theoneprobe:probe"
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "cmd",
-        "text": "/recipe give @p theoneprobe:probenote"
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "cmd",
-        "text": "/recipe give @p theoneprobe:iron_helmet_probe"
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "cmd",
-        "text": "/recipe give @p theoneprobe:gold_helmet_probe"
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "cmd",
-        "text": "/recipe give @p theoneprobe:diamond_helmet_probe"
+        "text": "/item replace entity @p armor.head with theoneprobe:diamond_helmet_probe 1"
       }
     },
     {
@@ -469,14 +381,14 @@
       "method": "POST",
       "path": "/wait",
       "body": {
-        "ticks": 12
+        "ticks": 20
       }
     },
     {
       "method": "POST",
       "path": "/wait",
       "body": {
-        "frames": 10
+        "frames": 8
       }
     }
   ],
@@ -485,15 +397,51 @@
       "type": "wait_state",
       "field": "client.ready",
       "value": true,
-      "timeout_ms": 15000,
+      "timeout_ms": 20000,
       "poll_ms": 50
     },
     {
       "type": "wait_state",
       "field": "client.screen_class",
       "value": null,
-      "timeout_ms": 8000,
+      "timeout_ms": 10000,
       "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 8
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "uw_01_diamond_ore_hand.png",
+      "phase": "uw"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "uw_01_diamond_ore_hand.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "select_hotbar",
+        "slot": 4
+      }
     },
     {
       "method": "POST",
@@ -506,7 +454,7 @@
       "method": "POST",
       "path": "/wait",
       "body": {
-        "frames": 8
+        "frames": 6
       }
     },
     {
@@ -514,12 +462,12 @@
       "path": "/screenshot?stage=final",
       "expect_status": 200,
       "expect_content_type": "image/png",
-      "save": "01_diamond_ore_hand.png",
-      "phase": "hud_blocks"
+      "save": "uw_02_diamond_ore_pick.png",
+      "phase": "uw"
     },
     {
       "type": "pixel_sanity",
-      "file": "01_diamond_ore_hand.png",
+      "file": "uw_02_diamond_ore_pick.png",
       "max_checker_edges": 0,
       "reject_blank": true
     },
@@ -535,14 +483,14 @@
       "method": "POST",
       "path": "/wait",
       "body": {
-        "ticks": 12
+        "ticks": 10
       }
     },
     {
       "method": "POST",
       "path": "/wait",
       "body": {
-        "frames": 8
+        "frames": 6
       }
     },
     {
@@ -550,12 +498,12 @@
       "path": "/screenshot?stage=final",
       "expect_status": 200,
       "expect_content_type": "image/png",
-      "save": "02_diamond_ore_debug.png",
-      "phase": "hud_blocks"
+      "save": "uw_03_diamond_ore_debug.png",
+      "phase": "uw"
     },
     {
       "type": "pixel_sanity",
-      "file": "02_diamond_ore_debug.png",
+      "file": "uw_03_diamond_ore_debug.png",
       "max_checker_edges": 0,
       "reject_blank": true
     },
@@ -573,93 +521,7 @@
       "body": {
         "type": "teleport",
         "pos": [
-          2.5,
-          64,
-          1
-        ],
-        "yaw": 0,
-        "pitch": 32,
-        "dim": 0
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "ticks": 12
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 8
-      }
-    },
-    {
-      "method": "GET",
-      "path": "/screenshot?stage=final",
-      "expect_status": 200,
-      "expect_content_type": "image/png",
-      "save": "03_wheat_growing.png",
-      "phase": "hud_blocks"
-    },
-    {
-      "type": "pixel_sanity",
-      "file": "03_wheat_growing.png",
-      "max_checker_edges": 0,
-      "reject_blank": true
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "teleport",
-        "pos": [
           3.5,
-          64,
-          1
-        ],
-        "yaw": 0,
-        "pitch": 32,
-        "dim": 0
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "ticks": 12
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 8
-      }
-    },
-    {
-      "method": "GET",
-      "path": "/screenshot?stage=final",
-      "expect_status": 200,
-      "expect_content_type": "image/png",
-      "save": "04_wheat_mature.png",
-      "phase": "hud_blocks"
-    },
-    {
-      "type": "pixel_sanity",
-      "file": "04_wheat_mature.png",
-      "max_checker_edges": 0,
-      "reject_blank": true
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "teleport",
-        "pos": [
-          5.5,
           64,
           1
         ],
@@ -670,6 +532,110 @@
     },
     {
       "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "ShiftLeft",
+        "action": "down"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 12
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "uw_04_chest_sneak_helmet_probe.png",
+      "phase": "uw"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "uw_04_chest_sneak_helmet_probe.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "ShiftLeft",
+        "action": "up"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "teleport",
+        "pos": [
+          6.5,
+          64,
+          0.5
+        ],
+        "yaw": 0,
+        "pitch": 2,
+        "dim": 0
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 10
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "uw_05_furnace_active.png",
+      "phase": "uw"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "uw_05_furnace_active.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "teleport",
+        "pos": [
+          -2.5,
+          64,
+          -1.2
+        ],
+        "yaw": 180,
+        "pitch": 18,
+        "dim": 0
+      }
+    },
+    {
+      "method": "POST",
       "path": "/wait",
       "body": {
         "ticks": 12
@@ -687,12 +653,12 @@
       "path": "/screenshot?stage=final",
       "expect_status": 200,
       "expect_content_type": "image/png",
-      "save": "05_chest_normal.png",
-      "phase": "hud_chest"
+      "save": "uw_06_entity_cow.png",
+      "phase": "uw"
     },
     {
       "type": "pixel_sanity",
-      "file": "05_chest_normal.png",
+      "file": "uw_06_entity_cow.png",
       "max_checker_edges": 0,
       "reject_blank": true
     },
@@ -700,8 +666,15 @@
       "method": "POST",
       "path": "/act",
       "body": {
-        "type": "select_hotbar",
-        "slot": 1
+        "type": "teleport",
+        "pos": [
+          -5.5,
+          64,
+          -1.2
+        ],
+        "yaw": 180,
+        "pitch": 10,
+        "dim": 0
       }
     },
     {
@@ -732,12 +705,12 @@
       "path": "/screenshot?stage=final",
       "expect_status": 200,
       "expect_content_type": "image/png",
-      "save": "06_chest_sneak_probe.png",
-      "phase": "hud_chest"
+      "save": "uw_07_entity_zombie_ext.png",
+      "phase": "uw"
     },
     {
       "type": "pixel_sanity",
-      "file": "06_chest_sneak_probe.png",
+      "file": "uw_07_entity_zombie_ext.png",
       "max_checker_edges": 0,
       "reject_blank": true
     },
@@ -754,9 +727,218 @@
       "method": "POST",
       "path": "/act",
       "body": {
-        "type": "select_hotbar",
-        "slot": 0
+        "type": "teleport",
+        "pos": [
+          0.5,
+          64,
+          0.5
+        ],
+        "yaw": 0,
+        "pitch": 2,
+        "dim": 0
       }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 6
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "F5",
+        "action": "tap"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "F5",
+        "action": "tap"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "uw_08_worn_helmet_f5.png",
+      "phase": "uw"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "uw_08_worn_helmet_f5.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "F5",
+        "action": "tap"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute as @p run topcfg"
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": "com.marrow.mc264.MarrowScreen",
+      "timeout_ms": 10000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 688,
+        "y": 213,
+        "button": 0,
+        "action": "tap",
+        "space": "gui"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 458,
+        "y": 172,
+        "button": 0,
+        "action": "tap",
+        "space": "gui"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 741,
+        "y": 299,
+        "button": 0,
+        "action": "tap",
+        "space": "gui"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "uw_09_gui_config_waila.png",
+      "phase": "uw"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "uw_09_gui_config_waila.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 741,
+        "y": 335,
+        "button": 0,
+        "action": "tap",
+        "space": "gui"
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": null,
+      "timeout_ms": 10000,
+      "poll_ms": 50
     },
     {
       "method": "POST",
@@ -764,7 +946,7 @@
       "body": {
         "type": "teleport",
         "pos": [
-          7.5,
+          9.5,
           64,
           1.5
         ],
@@ -792,436 +974,14 @@
       "path": "/screenshot?stage=final",
       "expect_status": 200,
       "expect_content_type": "image/png",
-      "save": "07_redstone_wire.png",
-      "phase": "hud_blocks"
+      "save": "uw_10_water_waila_topcenter.png",
+      "phase": "uw"
     },
     {
       "type": "pixel_sanity",
-      "file": "07_redstone_wire.png",
+      "file": "uw_10_water_waila_topcenter.png",
       "max_checker_edges": 0,
       "reject_blank": true
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "teleport",
-        "pos": [
-          9.5,
-          64,
-          0.5
-        ],
-        "yaw": 0,
-        "pitch": 2,
-        "dim": 0
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "ticks": 12
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 8
-      }
-    },
-    {
-      "method": "GET",
-      "path": "/screenshot?stage=final",
-      "expect_status": 200,
-      "expect_content_type": "image/png",
-      "save": "08_note_block.png",
-      "phase": "hud_blocks"
-    },
-    {
-      "type": "pixel_sanity",
-      "file": "08_note_block.png",
-      "max_checker_edges": 0,
-      "reject_blank": true
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "teleport",
-        "pos": [
-          -3.5,
-          64,
-          1.2
-        ],
-        "yaw": 0,
-        "pitch": 18,
-        "dim": 0
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "ticks": 12
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 8
-      }
-    },
-    {
-      "method": "GET",
-      "path": "/screenshot?stage=final",
-      "expect_status": 200,
-      "expect_content_type": "image/png",
-      "save": "09_entity_cow.png",
-      "phase": "hud_entity"
-    },
-    {
-      "type": "pixel_sanity",
-      "file": "09_entity_cow.png",
-      "max_checker_edges": 0,
-      "reject_blank": true
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "teleport",
-        "pos": [
-          0.5,
-          64,
-          0.5
-        ],
-        "yaw": 0,
-        "pitch": 2,
-        "dim": 0
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "ticks": 4
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "key",
-        "key": "KeyE",
-        "action": "tap"
-      }
-    },
-    {
-      "type": "wait_state",
-      "field": "client.screen_class",
-      "value": "net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen",
-      "timeout_ms": 8000,
-      "poll_ms": 50
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 6
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "click",
-        "x": 407,
-        "y": 72,
-        "button": 0,
-        "action": "tap",
-        "space": "gui"
-      }
-    },
-    {
-      "type": "wait_state",
-      "field": "client.creative.page",
-      "value": 1,
-      "timeout_ms": 5000,
-      "poll_ms": 50
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 6
-      }
-    },
-    {
-      "method": "GET",
-      "path": "/screenshot?stage=final",
-      "expect_status": 200,
-      "expect_content_type": "image/png",
-      "save": "10_creative_tab.png",
-      "phase": "creative"
-    },
-    {
-      "type": "pixel_sanity",
-      "file": "10_creative_tab.png",
-      "max_checker_edges": 0,
-      "reject_blank": true
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "key",
-        "key": "Escape",
-        "action": "tap"
-      }
-    },
-    {
-      "type": "wait_state",
-      "field": "client.screen_class",
-      "value": null,
-      "timeout_ms": 8000,
-      "poll_ms": 50
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 4
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "select_hotbar",
-        "slot": 3
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "ticks": 4
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 4
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "click",
-        "x": 320,
-        "y": 180,
-        "button": 1,
-        "action": "tap",
-        "space": "gui"
-      }
-    },
-    {
-      "type": "wait_state",
-      "field": "client.screen_class",
-      "value": "com.marrow.mc264.MarrowScreen",
-      "timeout_ms": 8000,
-      "poll_ms": 50
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "ticks": 4
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 6
-      }
-    },
-    {
-      "method": "GET",
-      "path": "/screenshot?stage=final",
-      "expect_status": 200,
-      "expect_content_type": "image/png",
-      "save": "11_gui_note.png",
-      "phase": "gui"
-    },
-    {
-      "type": "pixel_sanity",
-      "file": "11_gui_note.png",
-      "max_checker_edges": 0,
-      "reject_blank": true
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "click",
-        "x": 254,
-        "y": 255,
-        "button": 0,
-        "action": "tap",
-        "space": "gui"
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "ticks": 4
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 6
-      }
-    },
-    {
-      "method": "GET",
-      "path": "/screenshot?stage=final",
-      "expect_status": 200,
-      "expect_content_type": "image/png",
-      "save": "12_gui_config_default.png",
-      "phase": "gui"
-    },
-    {
-      "type": "pixel_sanity",
-      "file": "12_gui_config_default.png",
-      "max_checker_edges": 0,
-      "reject_blank": true
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "click",
-        "x": 435,
-        "y": 153,
-        "button": 0,
-        "action": "tap",
-        "space": "gui"
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 4
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "click",
-        "x": 205,
-        "y": 109,
-        "button": 0,
-        "action": "tap",
-        "space": "gui"
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 4
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "click",
-        "x": 488,
-        "y": 239,
-        "button": 0,
-        "action": "tap",
-        "space": "gui"
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "ticks": 4
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 6
-      }
-    },
-    {
-      "method": "GET",
-      "path": "/screenshot?stage=final",
-      "expect_status": 200,
-      "expect_content_type": "image/png",
-      "save": "13_gui_config_waila.png",
-      "phase": "gui"
-    },
-    {
-      "type": "pixel_sanity",
-      "file": "13_gui_config_waila.png",
-      "max_checker_edges": 0,
-      "reject_blank": true
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "click",
-        "x": 488,
-        "y": 275,
-        "button": 0,
-        "action": "tap",
-        "space": "gui"
-      }
-    },
-    {
-      "type": "wait_state",
-      "field": "client.screen_class",
-      "value": null,
-      "timeout_ms": 8000,
-      "poll_ms": 50
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "select_hotbar",
-        "slot": 0
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "ticks": 6
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 6
-      }
     },
     {
       "method": "POST",
@@ -1257,14 +1017,93 @@
       "path": "/screenshot?stage=final",
       "expect_status": 200,
       "expect_content_type": "image/png",
-      "save": "14_water_waila_topcenter.png",
-      "phase": "hud_water"
+      "save": "uw_11_lava_waila_topcenter.png",
+      "phase": "uw"
     },
     {
       "type": "pixel_sanity",
-      "file": "14_water_waila_topcenter.png",
+      "file": "uw_11_lava_waila_topcenter.png",
       "max_checker_edges": 0,
       "reject_blank": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/execute as @p run topcfg"
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": "com.marrow.mc264.MarrowScreen",
+      "timeout_ms": 10000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 526,
+        "y": 308,
+        "button": 0,
+        "action": "tap",
+        "space": "gui"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 770,
+        "y": 279,
+        "button": 0,
+        "action": "tap",
+        "space": "gui"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 741,
+        "y": 335,
+        "button": 0,
+        "action": "tap",
+        "space": "gui"
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": null,
+      "timeout_ms": 10000,
+      "poll_ms": 50
     },
     {
       "method": "POST",
@@ -1285,14 +1124,14 @@
       "method": "POST",
       "path": "/wait",
       "body": {
-        "ticks": 12
+        "ticks": 10
       }
     },
     {
       "method": "POST",
       "path": "/wait",
       "body": {
-        "frames": 8
+        "frames": 6
       }
     },
     {
@@ -1300,12 +1139,12 @@
       "path": "/screenshot?stage=final",
       "expect_status": 200,
       "expect_content_type": "image/png",
-      "save": "15_diamond_ore_waila.png",
-      "phase": "hud_waila"
+      "save": "uw_12_bottom_right_scaled.png",
+      "phase": "uw"
     },
     {
       "type": "pixel_sanity",
-      "file": "15_diamond_ore_waila.png",
+      "file": "uw_12_bottom_right_scaled.png",
       "max_checker_edges": 0,
       "reject_blank": true
     },
@@ -1314,7 +1153,7 @@
       "path": "/act",
       "body": {
         "type": "key",
-        "key": "Escape",
+        "key": "F1",
         "action": "tap"
       }
     },
@@ -1330,12 +1169,12 @@
       "path": "/screenshot?stage=final",
       "expect_status": 200,
       "expect_content_type": "image/png",
-      "save": "16_pause_hidden.png",
-      "phase": "suppression"
+      "save": "uw_13_f1_hidden.png",
+      "phase": "uw"
     },
     {
       "type": "pixel_sanity",
-      "file": "16_pause_hidden.png",
+      "file": "uw_13_f1_hidden.png",
       "max_checker_edges": 0,
       "reject_blank": true
     },
@@ -1344,67 +1183,8 @@
       "path": "/act",
       "body": {
         "type": "key",
-        "key": "Escape",
+        "key": "F1",
         "action": "tap"
-      }
-    },
-    {
-      "type": "wait_state",
-      "field": "client.screen_class",
-      "value": null,
-      "timeout_ms": 8000,
-      "poll_ms": 50
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 4
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "key",
-        "key": "KeyT",
-        "action": "tap"
-      }
-    },
-    {
-      "type": "wait_state",
-      "field": "client.screen_class",
-      "value": "net.minecraft.client.gui.screens.ChatScreen",
-      "timeout_ms": 8000,
-      "poll_ms": 50
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 6
-      }
-    },
-    {
-      "method": "GET",
-      "path": "/screenshot?stage=final",
-      "expect_status": 200,
-      "expect_content_type": "image/png",
-      "save": "17_chat_hidden.png",
-      "phase": "suppression"
-    },
-    {
-      "type": "pixel_sanity",
-      "file": "17_chat_hidden.png",
-      "max_checker_edges": 0,
-      "reject_blank": true
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "type_text",
-        "text": "/top config"
       }
     },
     {
@@ -1412,105 +1192,6 @@
       "path": "/wait",
       "body": {
         "frames": 3
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "key",
-        "key": "Enter",
-        "action": "tap"
-      }
-    },
-    {
-      "type": "wait_state",
-      "field": "client.screen_class",
-      "value": "com.marrow.mc264.MarrowScreen",
-      "timeout_ms": 8000,
-      "poll_ms": 50
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "ticks": 4
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 6
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "key",
-        "key": "Escape",
-        "action": "tap"
-      }
-    },
-    {
-      "type": "wait_state",
-      "field": "client.screen_class",
-      "value": null,
-      "timeout_ms": 8000,
-      "poll_ms": 50
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 4
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "key",
-        "key": "F1",
-        "action": "tap"
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 6
-      }
-    },
-    {
-      "method": "GET",
-      "path": "/screenshot?stage=final",
-      "expect_status": 200,
-      "expect_content_type": "image/png",
-      "save": "18_f1_hidden.png",
-      "phase": "suppression"
-    },
-    {
-      "type": "pixel_sanity",
-      "file": "18_f1_hidden.png",
-      "max_checker_edges": 0,
-      "reject_blank": true
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "key",
-        "key": "F1",
-        "action": "tap"
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 4
       }
     }
   ],

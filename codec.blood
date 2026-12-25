@@ -556,7 +556,7 @@ priv fn decode_probe_info(mut r: prim.ByteReader) -> Option<Option<ProbeInfo>> {
                 let .Some(h) = r.read_i32_le() else { return .None }
                 let .Some(sc) = r.read_f32_le() else { return .None }
                 let .Some(t) = read_str_u16(mut r) else { return .None }
-                if !dim_ok(w, 256i32) || !dim_ok(h, 256i32) || !std.f32.is_finite(sc) || sc <= 0.0f32 || sc > 16.0f32 {
+                if !dim_ok(w, 256i32) || !dim_ok(h, 256i32) || !std.f32.is_finite(sc) || sc < 0.0f32 || sc > 256.0f32 {
                     return .None
                 }
                 n.key_hash = kh

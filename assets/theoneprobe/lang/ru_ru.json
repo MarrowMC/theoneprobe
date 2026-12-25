@@ -10,5 +10,7 @@
   "item.theoneprobe.creativeprobe": "Творческий датчик",
   "item.theoneprobe.probenote": "The One Probe прочти меня",
   "itemGroup.theoneprobe.probe": "The One Probe",
-  "key.category.theoneprobe.keys": "The One Probe"
+  "key.category.theoneprobe.keys": "The One Probe",
+  "key.theoneprobe.toggle_visible": "Переключить видимость",
+  "key.theoneprobe.toggle_liquids": "Переключить просмотр жидкостей"
 }
