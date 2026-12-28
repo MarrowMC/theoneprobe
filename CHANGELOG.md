@@ -2,6 +2,15 @@
 
 All notable changes to this unofficial Marrow port of The One Probe are documented here.
 
+## 2026-12-28 v0.0.3
+
+### Highlights
+
+- The probe shows the right fluid and chemical amounts for tanks of all mods, and lists every slot of large storages. ([#4](https://github.com/MarrowMC/theoneprobe/pull/4))
+- It shows the heat of machines that share it with other mods. ([#4](https://github.com/MarrowMC/theoneprobe/pull/4))
+
+**Full Changelog**: https://github.com/MarrowMC/theoneprobe/compare/v0.0.2...v0.0.3
+
 ## 2026-12-26 v0.0.2
 
 ### Highlights
