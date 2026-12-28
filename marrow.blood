@@ -5,7 +5,7 @@ Mod {
     name: "The One Probe (Unofficial Marrow Port)"
     version: "0.0.2"
     side: .Both
-    sdk: "^0.3.8"
+    sdk: "^0.3.18"
     mc: ["26.4.1"]
     license: "MIT"
     description: "Inspect blocks, containers, fluids, machines, and entities on screen with a configurable probe tooltip. Unofficial Marrow port of McJtyMods/TheOneProbe (26.4_neo-17.0.1)."

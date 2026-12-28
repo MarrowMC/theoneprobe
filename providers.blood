@@ -472,7 +472,25 @@ pub fn add_energy_info(mut info: ProbeInfo, cfg: TopConfig, energy: i64, max_ene
     }
 }
 
-/// Appends fluid or chemical tank info (`showTank` modes `1` tiled fluid bar, `2` bar, `3` text).
+/// Appends thermal energy (heat, in integer Joules above ambient) bar (`showRF == 1`) or text (`showRF >= 2`).
+pub fn add_heat_info(mut info: ProbeInfo, cfg: TopConfig, heat_j: i64, max_heat_j: i64) {
+    let cur: i64 = if heat_j < 0i64 { 0i64 } else { heat_j }
+    let cap: i64 = if max_heat_j < 0i64 { 0i64 } else { max_heat_j }
+    if cfg.show_rf == 1u8 {
+        let ps: ProgressStyle = progress_style_default()
+        ps.suffix = "J"
+        ps.filled_color_argb = 0xFFE0_6D1Fu32
+        ps.alt_filled_color_argb = 0xFF8A_380Bu32
+        ps.border_color_argb = cfg.rfbar_border_color
+        ps.number_format = cfg.rf_format
+        let _: u32 = probe_add_progress(mut info, 0u32, cur, cap, ps)
+    } else if cfg.show_rf >= 2u8 {
+        let txt: str = format_number(cur, cfg.rf_format, "J")
+        let _: u32 = probe_add_text(mut info, 0u32, styled_text(.Progress, "Heat: ${txt}"))
+    }
+}
+
+/// Appends fluid or chemical tank info in millibuckets (`showTank` modes `1` tiled fluid bar, `2` bar, `3` text).
 /// `sprite_tint_argb` comes from `Data.fluid_tint` (for example `0xFF3F76E4` water, `0xFFFFFFFF` lava).
 pub fn add_fluid_info_tinted(
     mut info: ProbeInfo,
@@ -980,16 +998,31 @@ priv fn add_container_or_port_items(
             return
         }
         let stacks: Vec<CompactStack> = Vec.new<CompactStack>()
-        let n_read: u64 = if total_pb.to_u64() < 64u64 { total_pb.to_u64() } else { 64u64 }
-        let i: u64 = 0u64
-        while i < n_read {
-            let sv: marrow.PortSlotView = page[i]
-            if sv.resource_hash != 0u64 && sv.amount > 0i64 {
-                let iid: str = catalog_item_id(cat, sv.resource_hash)
-                let nm: str = resolve_stack_hover_name(cat, iid, sv.resource_hash, sv.meta_id)
-                push_compact_stack(mut stacks, sv.resource_hash, iid, nm, sv.meta_id, sv.amount, cfg.compact_equal_stacks)
+        let max_slots: u32 = 1024u32
+        let limit: u32 = if total_pb < max_slots { total_pb } else { max_slots }
+        let start: u32 = 0u32
+        while start < limit {
+            if start > 0u32 {
+                let cur_total: u32 = marrow.WorldRead.port_slots_query(dim, x, y, z, qface, marrow.PORT_DOMAIN_ITEM, start, mut page)
+                let next_lim: u32 = if cur_total < max_slots { cur_total } else { max_slots }
+                if next_lim <= start {
+                    break
+                }
+                limit = next_lim
             }
-            i += 1u64
+            let rem: u64 = (limit - start).to_u64()
+            let n_read: u64 = if rem < 64u64 { rem } else { 64u64 }
+            let i: u64 = 0u64
+            while i < n_read {
+                let sv: marrow.PortSlotView = page[i]
+                if sv.resource_hash != 0u64 && sv.amount > 0i64 {
+                    let iid: str = catalog_item_id(cat, sv.resource_hash)
+                    let nm: str = resolve_stack_hover_name(cat, iid, sv.resource_hash, sv.meta_id)
+                    push_compact_stack(mut stacks, sv.resource_hash, iid, nm, sv.meta_id, sv.amount, cfg.compact_equal_stacks)
+                }
+                i += 1u64
+            }
+            start += 64u32
         }
         if !stacks.is_empty() {
             let detailed: bool = should_show(mode, cfg.show_chest_contents_detailed)
@@ -1049,17 +1082,34 @@ priv fn add_port_tanks(
     let page: [marrow.PortSlotView; 16] = [marrow.port_slot_view_empty(); 16]
     let total: u32 = marrow.WorldRead.port_slots_query(dim, x, y, z, qface, domain, 0u32, mut page)
     if total > 0u32 {
-        let n: u64 = if total.to_u64() < 16u64 { total.to_u64() } else { 16u64 }
-        let i: u64 = 0u64
-        while i < n {
-            let sv: marrow.PortSlotView = page[i]
-            if sv.amount > 0i64 && sv.resource_hash != 0u64 {
-                let fid: str = catalog_fluid_id(cat, sv.resource_hash)
-                let fnm: str = resolve_fluid_name(cat, fid, sv.resource_hash)
-                let tint: u32 = if is_chemical { 0xFF38_C6A8u32 } else { resolve_fluid_tint_argb(sv.resource_hash) }
-                add_fluid_info_tinted(mut info, cfg, fid, sv.resource_hash, fnm, sv.amount, sv.capacity, is_chemical, tint)
+        let max_tanks: u32 = 256u32
+        let limit: u32 = if total < max_tanks { total } else { max_tanks }
+        let start: u32 = 0u32
+        while start < limit {
+            if start > 0u32 {
+                let cur_total: u32 = marrow.WorldRead.port_slots_query(dim, x, y, z, qface, domain, start, mut page)
+                let next_lim: u32 = if cur_total < max_tanks { cur_total } else { max_tanks }
+                if next_lim <= start {
+                    break
+                }
+                limit = next_lim
             }
-            i += 1u64
+            let rem: u64 = (limit - start).to_u64()
+            let n: u64 = if rem < 16u64 { rem } else { 16u64 }
+            let i: u64 = 0u64
+            while i < n {
+                let sv: marrow.PortSlotView = page[i]
+                if sv.amount > 0i64 && sv.resource_hash != 0u64 {
+                    let fid: str = catalog_fluid_id(cat, sv.resource_hash)
+                    let fnm: str = resolve_fluid_name(cat, fid, sv.resource_hash)
+                    let tint: u32 = if is_chemical { 0xFF38_C6A8u32 } else { resolve_fluid_tint_argb(sv.resource_hash) }
+                    let amt_mb: i64 = resource.units_to_mb(sv.amount)
+                    let cap_mb: i64 = resource.units_to_mb(sv.capacity)
+                    add_fluid_info_tinted(mut info, cfg, fid, sv.resource_hash, fnm, amt_mb, cap_mb, is_chemical, tint)
+                }
+                i += 1u64
+            }
+            start += 16u32
         }
         return
     }
@@ -1092,7 +1142,9 @@ priv fn add_port_tanks(
                 let fid: str = catalog_fluid_id(cat, pv.resource_hash)
                 let fnm: str = resolve_fluid_name(cat, fid, pv.resource_hash)
                 let tint: u32 = if is_chemical { 0xFF38_C6A8u32 } else { resolve_fluid_tint_argb(pv.resource_hash) }
-                add_fluid_info_tinted(mut info, cfg, fid, pv.resource_hash, fnm, pv.amount, pv.capacity, is_chemical, tint)
+                let amt_mb: i64 = resource.units_to_mb(pv.amount)
+                let cap_mb: i64 = resource.units_to_mb(pv.capacity)
+                add_fluid_info_tinted(mut info, cfg, fid, pv.resource_hash, fnm, amt_mb, cap_mb, is_chemical, tint)
             }
         }
         f += 1u8
@@ -1336,11 +1388,15 @@ pub fn build_block_probe_info(
     // Container contents (vanilla `container_info` + `PortBus` multi-slot/dynamic items).
     add_container_or_port_items(mut info, cat, cfg, player_id, mode, base_id, dim, x, y, z, face)
 
-    // PortBus Energy (FE).
+    // PortBus Energy (FE) and Heat (J above ambient).
     if cfg.show_rf > 0u8 {
         let ep: marrow.PortView = find_best_port(dim, x, y, z, face, marrow.PORT_DOMAIN_ENERGY)
         if ep.present && ep.capacity > 0i64 {
             add_energy_info(mut info, cfg, ep.amount, ep.capacity)
+        }
+        let hp: marrow.PortView = find_best_port(dim, x, y, z, face, marrow.PORT_DOMAIN_HEAT)
+        if hp.present && hp.capacity > 0i64 {
+            add_heat_info(mut info, cfg, hp.amount, hp.capacity)
         }
     }
 
