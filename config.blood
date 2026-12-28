@@ -278,6 +278,105 @@ pub fn TopConfig.default() -> TopConfig {
     }
 }
 
+priv fn clone_str_vec(src: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity<str>(src.len())
+    let i: u64 = 0u64
+    while i < src.len() {
+        out.push(src[i].clone())
+        i += 1u64
+    }
+    out
+}
+
+priv fn clone_pattern_vec(src: [EntityPattern]) -> Vec<EntityPattern> {
+    let out: Vec<EntityPattern> = Vec.with_capacity<EntityPattern>(src.len())
+    let i: u64 = 0u64
+    while i < src.len() {
+        out.push(EntityPattern { kind: src[i].kind, value: src[i].value.clone() })
+        i += 1u64
+    }
+    out
+}
+
+priv fn clone_tag_label_vec(src: [TagLabel]) -> Vec<TagLabel> {
+    let out: Vec<TagLabel> = Vec.with_capacity<TagLabel>(src.len())
+    let i: u64 = 0u64
+    while i < src.len() {
+        out.push(TagLabel {
+            tag_hash: src[i].tag_hash,
+            tag_id: src[i].tag_id.clone(),
+            label: src[i].label.clone(),
+        })
+        i += 1u64
+    }
+    out
+}
+
+/// Clones a `TopConfig` (used only when a cross-mod `IProbeConfigProvider` overrides a field).
+pub fn top_config_clone(c: TopConfig) -> TopConfig {
+    TopConfig {
+        needs_probe: c.needs_probe,
+        extended_in_main: c.extended_in_main,
+        support_baubles: c.support_baubles,
+        spawn_note: c.spawn_note,
+        show_collar_color: c.show_collar_color,
+        show_rf: c.show_rf,
+        show_tank: c.show_tank,
+        rf_format: c.rf_format,
+        tank_format: c.tank_format,
+        timeout_ms: c.timeout_ms,
+        waiting_for_server_timeout_ms: c.waiting_for_server_timeout_ms,
+        max_packet_to_server: c.max_packet_to_server,
+        probe_distance: c.probe_distance,
+        show_debug_info: c.show_debug_info,
+        compact_equal_stacks: c.compact_equal_stacks,
+        logging_throwable_timeout_ms: c.logging_throwable_timeout_ms,
+        rfbar_filled_color: c.rfbar_filled_color,
+        rfbar_alt_filled_color: c.rfbar_alt_filled_color,
+        rfbar_border_color: c.rfbar_border_color,
+        tankbar_filled_color: c.tankbar_filled_color,
+        tankbar_alt_filled_color: c.tankbar_alt_filled_color,
+        tankbar_border_color: c.tankbar_border_color,
+        show_item_detail_threshold: c.show_item_detail_threshold,
+        show_small_chest_without_sneaking: c.show_small_chest_without_sneaking,
+        show_contents_without_sneaking: clone_str_vec(c.show_contents_without_sneaking.view_of()),
+        dont_show_contents_unless_sneaking: clone_str_vec(c.dont_show_contents_unless_sneaking.view_of()),
+        dont_send_nbt: clone_str_vec(c.dont_send_nbt.view_of()),
+        blacklist_entities: clone_pattern_vec(c.blacklist_entities.view_of()),
+        render_blacklist: clone_str_vec(c.render_blacklist.view_of()),
+        tooltype_tags: clone_tag_label_vec(c.tooltype_tags.view_of()),
+        harvestability_tags: clone_tag_label_vec(c.harvestability_tags.view_of()),
+        harvest_style_vanilla: c.harvest_style_vanilla,
+        overlay: c.overlay,
+        show_liquids: c.show_liquids,
+        is_visible: c.is_visible,
+        hold_key_to_make_visible: c.hold_key_to_make_visible,
+        tooltip_scale: c.tooltip_scale,
+        chest_contents_border_color: c.chest_contents_border_color,
+        show_break_progress: c.show_break_progress,
+        show_mod_name: c.show_mod_name,
+        show_harvest_level: c.show_harvest_level,
+        show_can_be_harvested: c.show_can_be_harvested,
+        show_crop_percentage: c.show_crop_percentage,
+        show_chest_contents: c.show_chest_contents,
+        show_chest_contents_detailed: c.show_chest_contents_detailed,
+        show_redstone: c.show_redstone,
+        show_mob_health: c.show_mob_health,
+        show_mob_growth: c.show_mob_growth,
+        show_mob_potion_effects: c.show_mob_potion_effects,
+        show_lever_setting: c.show_lever_setting,
+        show_tank_setting: c.show_tank_setting,
+        show_brew_stand_setting: c.show_brew_stand_setting,
+        show_mob_spawner_setting: c.show_mob_spawner_setting,
+        show_animal_owner_setting: c.show_animal_owner_setting,
+        show_horse_stat_setting: c.show_horse_stat_setting,
+        show_silverfish: c.show_silverfish,
+        show_noteblock: c.show_noteblock,
+        show_skull_info: c.show_skull_info,
+        text_styles: clone_str_vec(c.text_styles.view_of()),
+    }
+}
+
 /// Parses a boolean config string (`true`/`1`/`on`/`yes` vs `false`/`0`/`off`/`no`).
 pub fn parse_bool_opt(raw: str, fallback: bool) -> bool {
     let t: str = raw.trim()

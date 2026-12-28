@@ -1336,3 +1336,321 @@ test "issue_3_portbus_heat_fluid_units_and_pagination" {
         assert info_count_kind(pi, .Progress) == 1u32
     }
 }
+
+priv fn sim_service_call_count(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) -> u64 {
+    std.sync.Shared.with_mutex<marrow.SimState, u64>(sim, |mut s: marrow.SimState| -> u64 {
+        s.service_bus.calls.len()
+    })
+}
+
+priv fn sim_clear_service_calls(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) {
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| -> () {
+        s.service_bus.calls.clear()
+    })
+}
+
+test "issue_6_service_api_registration_isolation_and_validation" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    defer {
+        provide { marrow.SimHost(sim) } { on_shutdown() }
+    }
+    let svc: u64 = api_service_hash()
+    let empty: [u8; 0] = []
+    let caps: u64 = marrow.CALLER_CAP_CORE
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+
+        // Wrong service_hash returns empty Vec.
+        let wrong: Vec<u8> = on_service_call(1u32, caps, marrow.service_hash("other.api.v1"), OP_API_VERSION, empty)
+        assert wrong.len() == 0u64
+
+        // OP_API_VERSION happy path + malformed non-empty request.
+        let vr: Vec<u8> = on_service_call(1u32, caps, svc, OP_API_VERSION, empty)
+        assert vr.len() == API_VERSION_RESP_BYTES
+        assert vr[0u64] == API_STATUS_OK
+        assert vr[1u64] == PROTO_VERSION
+        assert wire.get_u16_le(vr.view_of(), 2u64) == API_VERSION
+        assert wire.get_u16_le(vr.view_of(), 4u64) == PROVIDER_KIND_ALL
+        assert wire.get_u16_le(vr.view_of(), 6u64) == MAX_API_PROVIDERS.to_u16()
+        assert wire.get_u16_le(vr.view_of(), 8u64) == 0u16
+        assert wire.get_u16_le(vr.view_of(), 10u64) == API_ELEMENT_KIND_COUNT
+
+        let junk1: [u8; 1] = [0u8]
+        let vr_bad: Vec<u8> = on_service_call(1u32, caps, svc, OP_API_VERSION, junk1)
+        assert vr_bad.len() == API_STATUS_RESP_BYTES && vr_bad[0u64] == API_STATUS_BAD_REQ
+
+        // OP_GET_DEFAULT_CONFIG happy path + malformed non-empty request.
+        let dc: Vec<u8> = on_service_call(1u32, caps, svc, OP_GET_DEFAULT_CONFIG, empty)
+        assert dc.len() == API_DEFAULT_CONFIG_RESP_BYTES
+        assert dc[0u64] == API_STATUS_OK && dc[1u64] == 0u8
+        assert dc[2u64] == 1u8 && dc[3u64] == 1u8 // show_rf=1, show_tank=1
+        assert dc[4u64] == config_mode_to_u8(.Normal) // show_mod_name
+        assert dc[20u64] == config_mode_to_u8(.Not) // show_silverfish
+        let dc_bad: Vec<u8> = on_service_call(1u32, caps, svc, OP_GET_DEFAULT_CONFIG, junk1)
+        assert dc_bad[0u64] == API_STATUS_BAD_REQ
+
+        // Unknown opcode.
+        let unk: Vec<u8> = on_service_call(1u32, caps, svc, 999u16, empty)
+        assert unk.len() == API_STATUS_RESP_BYTES && unk[0u64] == API_STATUS_UNKNOWN_OP
+
+        // Malformed OP_REGISTER_PROVIDER: wrong len, zero hash, self hash, zero kinds, unknown kind bit, non-zero reserved.
+        assert on_service_call(1u32, caps, svc, OP_REGISTER_PROVIDER, junk1)[0u64] == API_STATUS_BAD_REQ
+        let r_zero: Vec<u8> = encode_register_provider_req(0u64, PROVIDER_KIND_BLOCK_INFO, 0i32)
+        assert on_service_call(1u32, caps, svc, OP_REGISTER_PROVIDER, r_zero.view_of())[0u64] == API_STATUS_BAD_REQ
+        let r_self: Vec<u8> = encode_register_provider_req(svc, PROVIDER_KIND_BLOCK_INFO, 0i32)
+        assert on_service_call(1u32, caps, svc, OP_REGISTER_PROVIDER, r_self.view_of())[0u64] == API_STATUS_BAD_REQ
+        let r_nokind: Vec<u8> = encode_register_provider_req(0x1111u64, 0u16, 0i32)
+        assert on_service_call(1u32, caps, svc, OP_REGISTER_PROVIDER, r_nokind.view_of())[0u64] == API_STATUS_BAD_REQ
+        let r_badkind: Vec<u8> = encode_register_provider_req(0x1111u64, 0x8000u16, 0i32)
+        assert on_service_call(1u32, caps, svc, OP_REGISTER_PROVIDER, r_badkind.view_of())[0u64] == API_STATUS_BAD_REQ
+        let r_res: Vec<u8> = encode_register_provider_req(0x1111u64, PROVIDER_KIND_BLOCK_INFO, 0i32)
+        r_res[10u64] = 1u8
+        assert on_service_call(1u32, caps, svc, OP_REGISTER_PROVIDER, r_res.view_of())[0u64] == API_STATUS_BAD_REQ
+
+        // Malformed OP_UNREGISTER_PROVIDER: wrong len, zero hash, missing hash.
+        assert on_service_call(1u32, caps, svc, OP_UNREGISTER_PROVIDER, junk1)[0u64] == API_STATUS_BAD_REQ
+        let u_zero: Vec<u8> = encode_unregister_provider_req(0u64)
+        assert on_service_call(1u32, caps, svc, OP_UNREGISTER_PROVIDER, u_zero.view_of())[0u64] == API_STATUS_BAD_REQ
+        let u_miss: Vec<u8> = encode_unregister_provider_req(0xDEADu64)
+        assert on_service_call(1u32, caps, svc, OP_UNREGISTER_PROVIDER, u_miss.view_of())[0u64] == API_STATUS_NOT_FOUND
+
+        // Register, owner isolation, same-owner update, persistence across on_world_load, and unregister.
+        let p_a: u64 = marrow.service_hash("mod_a.top.v1")
+        let reg_a: Vec<u8> = encode_register_provider_req(p_a, PROVIDER_KIND_BLOCK_INFO, 10i32)
+        let res_a: Vec<u8> = on_service_call(3u32, caps, svc, OP_REGISTER_PROVIDER, reg_a.view_of())
+        assert res_a[0u64] == API_STATUS_OK && wire.get_u16_le(res_a.view_of(), 2u64) == 1u16
+
+        // Different slot (4) cannot overwrite or unregister slot 3's provider.
+        assert on_service_call(4u32, caps, svc, OP_REGISTER_PROVIDER, reg_a.view_of())[0u64] == API_STATUS_FORBIDDEN
+        let unreg_a: Vec<u8> = encode_unregister_provider_req(p_a)
+        assert on_service_call(4u32, caps, svc, OP_UNREGISTER_PROVIDER, unreg_a.view_of())[0u64] == API_STATUS_FORBIDDEN
+
+        // Same slot (3) can update kinds/priority without increasing count.
+        let upd_a: Vec<u8> = encode_register_provider_req(p_a, PROVIDER_KIND_BLOCK_INFO | PROVIDER_KIND_ENTITY_INFO, -5i32)
+        let res_upd: Vec<u8> = on_service_call(3u32, caps, svc, OP_REGISTER_PROVIDER, upd_a.view_of())
+        assert res_upd[0u64] == API_STATUS_OK && wire.get_u16_le(res_upd.view_of(), 2u64) == 1u16
+
+        // Survives on_world_load.
+        on_world_load()
+        let vr2: Vec<u8> = on_service_call(3u32, caps, svc, OP_API_VERSION, empty)
+        assert wire.get_u16_le(vr2.view_of(), 8u64) == 1u16
+
+        // Owner unregisters cleanly.
+        let res_un: Vec<u8> = on_service_call(3u32, caps, svc, OP_UNREGISTER_PROVIDER, unreg_a.view_of())
+        assert res_un[0u64] == API_STATUS_OK && wire.get_u16_le(res_un.view_of(), 2u64) == 0u16
+
+        // Fill to MAX_API_PROVIDERS (64) and verify 65th is rejected with API_STATUS_FULL.
+        let i: u64 = 0u64
+        while i < MAX_API_PROVIDERS {
+            let rq: Vec<u8> = encode_register_provider_req(0x10_0000u64 + i, PROVIDER_KIND_BLOCK_INFO, 0i32)
+            let rs: Vec<u8> = on_service_call(5u32, caps, svc, OP_REGISTER_PROVIDER, rq.view_of())
+            assert rs[0u64] == API_STATUS_OK
+            i += 1u64
+        }
+        let rq_over: Vec<u8> = encode_register_provider_req(0x99_9999u64, PROVIDER_KIND_BLOCK_INFO, 0i32)
+        let rs_over: Vec<u8> = on_service_call(5u32, caps, svc, OP_REGISTER_PROVIDER, rq_over.view_of())
+        assert rs_over[0u64] == API_STATUS_FULL && wire.get_u16_le(rs_over.view_of(), 2u64) == 64u16
+    }
+}
+
+test "issue_6_service_api_block_entity_providers_overrides_and_config" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    let full_box: [f32; 6] = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32]
+    marrow.sim_register_block_state(sim, 401u32, "minecraft:diamond_ore", true, marrow.BLOCK_KNOWN | marrow.BLOCK_NEEDS_TOOL, 3.0f32, full_box)
+    let items: [str; 2] = ["minecraft:diamond_ore", "minecraft:diamond"]
+    marrow.sim_set_registry_ids(sim, std.hash.xxh64("minecraft:item", 0u64), items)
+    let ents: [str; 1] = ["minecraft:cow"]
+    marrow.sim_set_registry_ids(sim, std.hash.xxh64("minecraft:entity_type", 0u64), ents)
+    marrow.sim_add_tag(sim, std.hash.xxh64("minecraft:mineable/pickaxe", 0u64), resource.key_from_bits(std.hash.xxh64("minecraft:diamond_ore", 0u64)))
+    let _: ai.EntityId = marrow.sim_add_player(sim, 7u32, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    marrow.sim_set_player_vitals(sim, 7u32, .Some(make_alive_vitals()))
+    let cow_id: ai.EntityId = ai.EntityId { bits: 42u64 }
+    let cow_info: marrow.EntityInfo = marrow.EntityInfo {
+        type_hash: std.hash.xxh64("minecraft:cow", 0u64),
+        dim: 0i32, flags: 0u32,
+        pos: marrow.Vec3d { x: 1.0f64, y: 64.0f64, z: 2.0f64 },
+        vel: marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 },
+        bb_min: marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 1.5f64 },
+        bb_max: marrow.Vec3d { x: 1.5f64, y: 65.4f64, z: 2.5f64 },
+        yaw: 0.0f32, pitch: 0.0f32, health: 10.0f32,
+    }
+    let hit: marrow.Vec3d = marrow.Vec3d { x: 1.5f64, y: 64.5f64, z: 0.5f64 }
+
+    provide { marrow.SimHost(sim) } {
+        marrow.WorldWrite.set_block(0i32, 1i32, 64i32, 0i32, 401u32)
+        let cat: CatalogCache = CatalogCache.new()
+        let cfg: TopConfig = TopConfig.default()
+
+        // 1. Zero-provider fast path: zero Core.service_call invocations.
+        let empty_reg: ProviderRegistry = ProviderRegistry.new()
+        let .Some(b0) = build_block_probe_info_with_api(mut cat, cfg, empty_reg, 7u32, .Normal, 0i32, 1i32, 64i32, 0i32, prim.FACE_NORTH, hit) else { assert false; return }
+        let .Some(e0) = build_entity_probe_info_with_api(mut cat, cfg, empty_reg, 7u32, .Normal, cow_id, cow_info, 11u64, 22u64, cow_info.pos) else { assert false; return }
+        assert info_has_text(b0, "Minecraft") && info_has_text(b0, "Pickaxe")
+        assert info_has_text(e0, "Cow") && info_count_kind(e0, .Progress) == 1u32
+        assert sim_service_call_count(sim) == 0u64
+
+        // 2. Block & entity info providers: nested elements, trapped provider, malformed reply, and >64-node cap.
+        let p_trap: u64 = marrow.service_hash("trap.top.v1")
+        let p_bad: u64 = marrow.service_hash("bad.top.v1")
+        let p_big: u64 = marrow.service_hash("big.top.v1")
+        let p_good: u64 = marrow.service_hash("good.top.v1")
+        marrow.sim_register_service_error(sim, p_trap, CB_BLOCK_INFO, marrow.SERVICE_ERR_TRAPPED)
+        let bad_bytes: [u8; 4] = [1u8, 0xFFu8, 0xFFu8, 0x99u8]
+        marrow.sim_register_service_reply(sim, p_bad, CB_BLOCK_INFO, bad_bytes)
+        // 65 non-root nodes -> rejected by MAX_API_NODES_PER_REPLY (64).
+        let big_pi: ProbeInfo = ProbeInfo.new()
+        let k: u64 = 0u64
+        while k < 65u64 {
+            let _: u32 = probe_add_text(mut big_pi, 0u32, "TooManyNode")
+            k += 1u64
+        }
+        let .Some(big_bytes) = encode_probe_info_bytes(big_pi) else { assert false; return }
+        marrow.sim_register_service_reply(sim, p_big, CB_BLOCK_INFO, big_bytes.view_of())
+
+        // Valid nested reply (Horizontal -> Item + Text, plus Progress + Padding).
+        let add_b: ProbeInfo = ProbeInfo.new()
+        let h: u32 = probe_add_horizontal(mut add_b, 0u32, layout_style_centered(4i32))
+        let _: u32 = probe_add_item(mut add_b, h, "minecraft:diamond", 0u64, 3i64, 0u32, 16i32, 16i32)
+        let _: u32 = probe_add_text(mut add_b, h, label_info("Purity: ", "99%"))
+        let ps: ProgressStyle = progress_style_default()
+        ps.suffix = " RF"
+        let _: u32 = probe_add_progress(mut add_b, 0u32, 50i64, 100i64, ps)
+        let _: u32 = probe_add_padding(mut add_b, 0u32, 2i32, 2i32)
+        let .Some(add_b_bytes) = encode_probe_info_bytes(add_b) else { assert false; return }
+        marrow.sim_register_service_reply(sim, p_good, CB_BLOCK_INFO, add_b_bytes.view_of())
+
+        let add_e: ProbeInfo = ProbeInfo.new()
+        let _: u32 = probe_add_text(mut add_e, 0u32, label_info("Mood: ", "Calm"))
+        let .Some(add_e_bytes) = encode_probe_info_bytes(add_e) else { assert false; return }
+        marrow.sim_register_service_reply(sim, p_good, CB_ENTITY_INFO, add_e_bytes.view_of())
+
+        let reg: ProviderRegistry = ProviderRegistry.new()
+        assert provider_registry_register(mut reg, 1u32, p_trap, PROVIDER_KIND_BLOCK_INFO, -10i32) == API_STATUS_OK
+        assert provider_registry_register(mut reg, 2u32, p_bad, PROVIDER_KIND_BLOCK_INFO, -5i32) == API_STATUS_OK
+        assert provider_registry_register(mut reg, 3u32, p_big, PROVIDER_KIND_BLOCK_INFO, 0i32) == API_STATUS_OK
+        assert provider_registry_register(mut reg, 4u32, p_good, PROVIDER_KIND_BLOCK_INFO | PROVIDER_KIND_ENTITY_INFO, 10i32) == API_STATUS_OK
+
+        let .Some(b1) = build_block_probe_info_with_api(mut cat, cfg, reg, 7u32, .Normal, 0i32, 1i32, 64i32, 0i32, prim.FACE_NORTH, hit) else { assert false; return }
+        assert info_has_text(b1, "Purity: ") && info_has_text(b1, "99%")
+        assert !info_has_text(b1, "TooManyNode")
+        assert info_count_kind(b1, .Progress) == 1u32
+        assert info_count_kind(b1, .Padding) == 1u32
+        // Verify exact 64-byte CB_BLOCK_INFO request size and round-trip S2C encoding.
+        let req_len_ok: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut s: marrow.SimState| -> bool {
+            s.service_bus.calls.len() == 4u64 && s.service_bus.calls[0u64].req.len() == API_BLOCK_REQ_BYTES
+        })
+        assert req_len_ok
+        let .Some(s2c_b) = encode_s2c_return_info(0i32, 1i32, 64i32, 0i32, .Some(move b1)) else { assert false; return }
+        assert decode_s2c(s2c_b.view_of()).is_some()
+
+        sim_clear_service_calls(sim)
+        let .Some(e1) = build_entity_probe_info_with_api(mut cat, cfg, reg, 7u32, .Normal, cow_id, cow_info, 11u64, 22u64, cow_info.pos) else { assert false; return }
+        assert info_has_text(e1, "Cow") && info_has_text(e1, "Calm")
+        let ereq_ok: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut s: marrow.SimState| -> bool {
+            s.service_bus.calls.len() == 1u64 && s.service_bus.calls[0u64].req.len() == API_ENTITY_REQ_BYTES
+        })
+        assert ereq_ok
+
+        // 3. Block & entity display overrides (unhandled fallthrough, malformed fallthrough, handled short-circuit).
+        let p_ov_skip: u64 = marrow.service_hash("ov_skip.top.v1")
+        let p_ov_win: u64 = marrow.service_hash("ov_win.top.v1")
+        let p_ov_late: u64 = marrow.service_hash("ov_late.top.v1")
+        let .Some(skip_rep) = encode_override_reply(false, .None) else { assert false; return }
+        marrow.sim_register_service_reply(sim, p_ov_skip, CB_BLOCK_OVERRIDE, skip_rep.view_of())
+        let bad_ov: [u8; 3] = [1u8, 1u8, 0xFFu8]
+        marrow.sim_register_service_reply(sim, p_ov_skip, CB_ENTITY_OVERRIDE, bad_ov)
+
+        let win_b: ProbeInfo = ProbeInfo.new()
+        let _: u32 = probe_add_text(mut win_b, 0u32, styled_text(.Name, "Custom Multiblock"))
+        let .Some(win_b_rep) = encode_override_reply(true, .Some(move win_b)) else { assert false; return }
+        marrow.sim_register_service_reply(sim, p_ov_win, CB_BLOCK_OVERRIDE, win_b_rep.view_of())
+
+        let win_e: ProbeInfo = ProbeInfo.new()
+        let _: u32 = probe_add_text(mut win_e, 0u32, styled_text(.Name, "Disguised Bovine"))
+        let .Some(win_e_rep) = encode_override_reply(true, .Some(move win_e)) else { assert false; return }
+        marrow.sim_register_service_reply(sim, p_ov_win, CB_ENTITY_OVERRIDE, win_e_rep.view_of())
+
+        let late_b: ProbeInfo = ProbeInfo.new()
+        let _: u32 = probe_add_text(mut late_b, 0u32, "ShouldNotRun")
+        let .Some(late_b_rep) = encode_override_reply(true, .Some(move late_b)) else { assert false; return }
+        marrow.sim_register_service_reply(sim, p_ov_late, CB_BLOCK_OVERRIDE, late_b_rep.view_of())
+
+        let ov_reg: ProviderRegistry = ProviderRegistry.new()
+        assert provider_registry_register(mut ov_reg, 1u32, p_ov_skip, PROVIDER_KIND_BLOCK_OVERRIDE | PROVIDER_KIND_ENTITY_OVERRIDE, 0i32) == API_STATUS_OK
+        assert provider_registry_register(mut ov_reg, 2u32, p_ov_win, PROVIDER_KIND_BLOCK_OVERRIDE | PROVIDER_KIND_ENTITY_OVERRIDE, 10i32) == API_STATUS_OK
+        assert provider_registry_register(mut ov_reg, 3u32, p_ov_late, PROVIDER_KIND_BLOCK_OVERRIDE, 20i32) == API_STATUS_OK
+
+        sim_clear_service_calls(sim)
+        let .Some(b_ov) = build_block_probe_info_with_api(mut cat, cfg, ov_reg, 7u32, .Normal, 0i32, 1i32, 64i32, 0i32, prim.FACE_NORTH, hit) else { assert false; return }
+        assert info_has_text(b_ov, "Custom Multiblock")
+        assert !info_has_text(b_ov, "Diamond Ore")
+        assert !info_has_text(b_ov, "ShouldNotRun")
+        assert sim_service_call_count(sim) == 2u64 // p_ov_skip + p_ov_win; p_ov_late skipped
+
+        let .Some(e_ov) = build_entity_probe_info_with_api(mut cat, cfg, ov_reg, 7u32, .Normal, cow_id, cow_info, 11u64, 22u64, cow_info.pos) else { assert false; return }
+        assert info_has_text(e_ov, "Disguised Bovine")
+        assert !info_has_text(e_ov, "Cow")
+
+        // 4. Config overrides (block + entity, composition, atomic malformed rejection, base cfg unchanged).
+        let p_cfg1: u64 = marrow.service_hash("cfg1.top.v1")
+        let p_cfg2: u64 = marrow.service_hash("cfg2.top.v1")
+        let p_cfg_bad: u64 = marrow.service_hash("cfg_bad.top.v1")
+        let cv1: ProbeConfigView = probe_config_view_from(cfg)
+        cv1.fields[2u64] = config_mode_to_u8(.Not) // hide mod name
+        let patch1: Vec<u8> = encode_config_patch(CFG_BIT_SHOW_MOD_NAME, cv1)
+        marrow.sim_register_service_reply(sim, p_cfg1, CB_BLOCK_CONFIG, patch1.view_of())
+
+        let cv2: ProbeConfigView = probe_config_view_from(cfg)
+        cv2.fields[3u64] = config_mode_to_u8(.Not) // hide harvest level
+        cv2.fields[9u64] = config_mode_to_u8(.Not) // hide mob health
+        let patch2_b: Vec<u8> = encode_config_patch(CFG_BIT_SHOW_HARVEST_LEVEL, cv2)
+        let patch2_e: Vec<u8> = encode_config_patch(CFG_BIT_SHOW_MOB_HEALTH | CFG_BIT_SHOW_MOD_NAME, ProbeConfigView { fields: [0u8; 21] })
+        marrow.sim_register_service_reply(sim, p_cfg2, CB_BLOCK_CONFIG, patch2_b.view_of())
+        marrow.sim_register_service_reply(sim, p_cfg2, CB_ENTITY_CONFIG, patch2_e.view_of())
+
+        // Invalid patch: tries to set show_mod_name=Normal AND show_rf=9 (out of range) -> entire patch rejected!
+        let bad_patch: Vec<u8> = encode_config_patch(CFG_BIT_SHOW_RF | CFG_BIT_SHOW_MOD_NAME, probe_config_view_from(cfg))
+        bad_patch[4u64] = 9u8
+        marrow.sim_register_service_reply(sim, p_cfg_bad, CB_BLOCK_CONFIG, bad_patch.view_of())
+        // Also verify unknown mask bit and wrong length are rejected.
+        let check_v: ProbeConfigView = probe_config_view_from(cfg)
+        let bad_mask: Vec<u8> = Vec.filled<u8>(API_CONFIG_PATCH_BYTES, 0u8)
+        wire.put_u32_le(mut bad_mask.view_of_mut(), 0u64, 1u32 << 30u32)
+        assert !apply_config_patch_bytes(mut check_v, bad_mask.view_of())
+        assert !apply_config_patch_bytes(mut check_v, bad_bytes)
+
+        let cfg_reg: ProviderRegistry = ProviderRegistry.new()
+        assert provider_registry_register(mut cfg_reg, 1u32, p_cfg1, PROVIDER_KIND_CONFIG, 0i32) == API_STATUS_OK
+        assert provider_registry_register(mut cfg_reg, 2u32, p_cfg2, PROVIDER_KIND_CONFIG, 1i32) == API_STATUS_OK
+        assert provider_registry_register(mut cfg_reg, 3u32, p_cfg_bad, PROVIDER_KIND_CONFIG, 2i32) == API_STATUS_OK
+
+        let .Some(b_cfg) = build_block_probe_info_with_api(mut cat, cfg, cfg_reg, 7u32, .Normal, 0i32, 1i32, 64i32, 0i32, prim.FACE_NORTH, hit) else { assert false; return }
+        assert !info_has_text(b_cfg, "Minecraft")
+        assert !info_has_text(b_cfg, "Pickaxe")
+        assert cfg.show_mod_name == .Normal && cfg.show_harvest_level == .Normal
+
+        let .Some(e_cfg) = build_entity_probe_info_with_api(mut cat, cfg, cfg_reg, 7u32, .Normal, cow_id, cow_info, 11u64, 22u64, cow_info.pos) else { assert false; return }
+        assert !info_has_text(e_cfg, "Minecraft")
+        assert info_count_kind(e_cfg, .Progress) == 0u32
+        assert cfg.show_mob_health == .Normal
+
+        // 5. End-to-end via server_handle_packet using ServerState.providers populated via handle_api_service_call.
+        let srv: ServerState = ServerState.new()
+        let rq: Vec<u8> = encode_register_provider_req(p_good, PROVIDER_KIND_BLOCK_INFO, 0i32)
+        let rs: Vec<u8> = handle_api_service_call(mut srv, 9u32, marrow.CALLER_CAP_CORE, api_service_hash(), OP_REGISTER_PROVIDER, rq.view_of())
+        assert rs[0u64] == API_STATUS_OK
+        sim_clear_sent(sim)
+        sim_set_time_ns(sim, 10_000_000_000u64)
+        server_handle_packet(mut srv, 7u32, .GetInfo {
+            req: GetInfoReq { dim: 0i32, x: 1i32, y: 64i32, z: 0i32, mode: .Normal, face: prim.FACE_NORTH, hit, pick_hash: 0u64 },
+        })
+        assert sim_sent_count(sim) == 1u64
+        let sent: Vec<u8> = sim_last_sent_payload(sim)
+        let .Some(.ReturnInfo { info: .Some(ri), .. }) = decode_s2c(sent.view_of()) else { assert false; return }
+        assert info_has_text(ri, "Purity: ") && info_has_text(ri, "99%")
+    }
+}

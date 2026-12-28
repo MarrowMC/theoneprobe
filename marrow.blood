@@ -22,6 +22,8 @@ Mod {
         Link { key: "modmenu.modrinth", url: "https://modrinth.com/mod/the-one-probe" },
     ]
     has_config_screen: true
+    has_services: true
+    provides: ["theoneprobe.api.v1"]
     namespaces: ["theoneprobe"]
     caps: [.WorldRead, .WorldWrite, .Hud, .Input, .Assets, .Net]
     hooks: [
