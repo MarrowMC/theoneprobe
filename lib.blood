@@ -8,7 +8,7 @@ namespace theoneprobe
 // directly; all probe data and GUI opens travel over `marrow.Net`.
 
 priv const LIVE_TAG: u64 = 0x544F_505F_4C49_5631u64
-priv const LIVE_GEN: u64 = 1u64
+priv const LIVE_GEN: u64 = 2u64
 
 /// Heap-allocated mod state with isolated client and server halves.
 pub struct LiveState {
@@ -253,4 +253,25 @@ pub fn on_screen_lifecycle() needs { marrow.Core, marrow.Ui } {
     let in_world: bool = (ev.flags & marrow.SCREEN_EV_IN_WORLD) != 0u32
     let _: bool = client_open_config_from_event(mut sl[0u64].client, in_world)
     marrow.state_release<LiveAnchor>(move lease)
+}
+
+/// Cross-mod synchronous service handler for `theoneprobe.api.v1` (`has_services: true`).
+pub fn on_service_call(
+    caller_slot: u32,
+    caller_caps: u64,
+    service_hash: u64,
+    op: u16,
+    req: [u8],
+) -> Vec<u8> needs { marrow.Core } {
+    if service_hash != api_service_hash() {
+        return Vec.new<u8>()
+    }
+    let .Some(lease) = marrow.state_claim<LiveAnchor>(|| fresh_anchor()) else {
+        return Vec.new<u8>()
+    }
+    ensure_valid(mut lease.value)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value.inner)
+    let resp: Vec<u8> = handle_api_service_call(mut sl[0u64].server, caller_slot, caller_caps, service_hash, op, req)
+    marrow.state_release<LiveAnchor>(move lease)
+    resp
 }

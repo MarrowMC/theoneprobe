@@ -587,6 +587,29 @@ priv fn decode_probe_info(mut r: prim.ByteReader) -> Option<Option<ProbeInfo>> {
     .Some(.Some(move info))
 }
 
+/// Encodes a standalone `ProbeInfo` tree into the bounded wire format shared by
+/// S2C packets and `theoneprobe.api.v1` provider replies.
+pub fn encode_probe_info_bytes(info: ProbeInfo) -> Option<Vec<u8>> {
+    let w: prim.ByteWriter = prim.ByteWriter.with_capacity(128u64)
+    if !encode_probe_info_into(mut w, .Some(probe_info_clone(info))) {
+        return .None
+    }
+    .Some(w.into_vec())
+}
+
+/// Decodes and strictly validates a standalone `ProbeInfo` payload with no trailing bytes.
+pub fn decode_probe_info_bytes(raw: [u8]) -> Option<Option<ProbeInfo>> {
+    if raw.len() == 0u64 || raw.len() > MAX_S2C_BYTES {
+        return .None
+    }
+    let r: prim.ByteReader = prim.ByteReader.new(raw)
+    let .Some(info) = decode_probe_info(mut r) else { return .None }
+    if r.remaining() != 0u64 {
+        return .None
+    }
+    .Some(move info)
+}
+
 /// Encodes an `S2C_RETURN_INFO` packet (returns `.None` if it exceeds `MAX_S2C_BYTES`).
 pub fn encode_s2c_return_info(dim: i32, x: i32, y: i32, z: i32, info: Option<ProbeInfo>) -> Option<Vec<u8>> {
     let w: prim.ByteWriter = prim.ByteWriter.with_capacity(256u64)

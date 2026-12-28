@@ -43,6 +43,8 @@ pub struct ServerState {
     pub got_note_dirty: bool
     /// Players whose join fired before their UUID/inventory snapshot was mirrored.
     pub pending_note_players: Vec<(u32, u8)>
+    /// Registered cross-mod `theoneprobe.api.v1` providers (persists across world loads).
+    pub providers: ProviderRegistry
 }
 
 /// Creates a fresh `ServerState`.
@@ -54,6 +56,7 @@ pub fn ServerState.new() -> ServerState {
         got_note: Vec.new<(u64, u64)>(),
         got_note_dirty: false,
         pending_note_players: Vec.new<(u32, u8)>(),
+        providers: ProviderRegistry.new(),
     }
 }
 
@@ -243,9 +246,10 @@ pub fn server_handle_packet(
                 }
                 return
             }
-            let info_opt: Option<ProbeInfo> = build_block_probe_info(
+            let info_opt: Option<ProbeInfo> = build_block_probe_info_with_api(
                 mut srv.catalog,
                 srv.cfg,
+                srv.providers,
                 sender_id,
                 mode,
                 req.dim,
@@ -253,6 +257,7 @@ pub fn server_handle_packet(
                 req.y,
                 req.z,
                 req.face,
+                req.hit,
             )
             if encode_s2c_return_info(req.dim, req.x, req.y, req.z, info_opt) is .Some(bytes) {
                 let _: bool = marrow.Net.send_player(sender_id, net_channel_s2c(), bytes.view_of())
@@ -278,7 +283,18 @@ pub fn server_handle_packet(
                 }
                 return
             }
-            let info_opt: Option<ProbeInfo> = build_entity_probe_info(mut srv.catalog, srv.cfg, mode, eid, einfo)
+            let info_opt: Option<ProbeInfo> = build_entity_probe_info_with_api(
+                mut srv.catalog,
+                srv.cfg,
+                srv.providers,
+                sender_id,
+                mode,
+                eid,
+                einfo,
+                req.uuid_hi,
+                req.uuid_lo,
+                req.hit,
+            )
             if encode_s2c_return_entity_info(req.entity_bits, req.uuid_hi, req.uuid_lo, info_opt) is .Some(bytes) {
                 let _: bool = marrow.Net.send_player(sender_id, net_channel_s2c(), bytes.view_of())
             }

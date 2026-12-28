@@ -1209,6 +1209,26 @@ pub fn build_block_probe_info(
     z: i32,
     face: u8,
 ) -> Option<ProbeInfo> needs { marrow.Core, marrow.WorldRead, marrow.Data, marrow.Assets } {
+    let empty_reg: ProviderRegistry = ProviderRegistry.new()
+    let hit: marrow.Vec3d = marrow.Vec3d { x: x.to_f64() + 0.5f64, y: y.to_f64() + 0.5f64, z: z.to_f64() + 0.5f64 }
+    build_block_probe_info_with_api(mut cat, cfg, empty_reg, player_id, mode, dim, x, y, z, face, hit)
+}
+
+/// Builds the authoritative `ProbeInfo` for a block, invoking registered `theoneprobe.api.v1`
+/// config, display-override, and info providers (zero overhead when `providers` is empty).
+pub fn build_block_probe_info_with_api(
+    mut cat: CatalogCache,
+    cfg: TopConfig,
+    providers: ProviderRegistry,
+    player_id: u32,
+    mode: ProbeMode,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    face: u8,
+    hit: marrow.Vec3d,
+) -> Option<ProbeInfo> needs { marrow.Core, marrow.WorldRead, marrow.Data, marrow.Assets } {
     catalog_ensure_loaded(mut cat)
     let state: u32 = marrow.WorldRead.get_block(dim, x, y, z)
     if state == 0u32 || state == marrow.BLOCK_UNLOADED {
@@ -1222,6 +1242,34 @@ pub fn build_block_probe_info(
     if base_id == "minecraft:air" || base_id == "minecraft:cave_air" || base_id == "minecraft:void_air" {
         return .None
     }
+    let raw_block_hash: u64 = std.hash.xxh64(base_id, 0u64)
+    if provider_registry_has(providers, PROVIDER_KIND_CONFIG) {
+        if api_query_block_config(providers, cfg, mode, face, player_id, dim, x, y, z, state, raw_block_hash, hit) is .Some(pcv) {
+            let eff_cfg: TopConfig = top_config_clone(cfg)
+            apply_probe_config_view(mut eff_cfg, pcv)
+            return build_block_probe_info_inner(mut cat, eff_cfg, providers, player_id, mode, dim, x, y, z, face, hit, state, state_name, base_id, raw_block_hash)
+        }
+    }
+    build_block_probe_info_inner(mut cat, cfg, providers, player_id, mode, dim, x, y, z, face, hit, state, state_name, base_id, raw_block_hash)
+}
+
+priv fn build_block_probe_info_inner(
+    mut cat: CatalogCache,
+    cfg: TopConfig,
+    providers: ProviderRegistry,
+    player_id: u32,
+    mode: ProbeMode,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    face: u8,
+    hit: marrow.Vec3d,
+    state: u32,
+    state_name: str,
+    base_id: str,
+    raw_block_hash: u64,
+) -> Option<ProbeInfo> needs { marrow.Core, marrow.WorldRead, marrow.Data, marrow.Assets } {
 
     let (facts, facts_known): (marrow.BlockFacts, bool) = read_block_facts_one(state)
     let bm_opt: Option<marrow.BlockMeta> = marrow.WorldRead.block_meta(state)
@@ -1257,9 +1305,25 @@ pub fn build_block_probe_info(
     let disp_block_hash: u64 = std.hash.xxh64(disp_base_id, 0u64)
     let info: ProbeInfo = ProbeInfo.new()
 
+    // Cross-mod `IBlockDisplayOverride` / `IProbeInfoProvider` request (encoded only when active).
+    let has_blk_ov: bool = provider_registry_has(providers, PROVIDER_KIND_BLOCK_OVERRIDE)
+    let has_blk_info: bool = provider_registry_has(providers, PROVIDER_KIND_BLOCK_INFO)
+    let api_req: Vec<u8> = if has_blk_ov || has_blk_info {
+        encode_api_block_req(mode, face, player_id, dim, x, y, z, state, raw_block_hash, hit, .None)
+    } else {
+        Vec.new<u8>()
+    }
+    let header_overridden: bool = if has_blk_ov {
+        api_query_display_override(providers, PROVIDER_KIND_BLOCK_OVERRIDE, CB_BLOCK_OVERRIDE, api_req.view_of(), mut info)
+    } else {
+        false
+    }
+
     // Standard header (liquid vs regular block with `getCloneItemStack` pick-block).
     let is_liquid: bool = is_liquid_block_state(disp_base_id, disp_state_name, class_name, disp_bm_opt)
-    if is_liquid {
+    if header_overridden {
+        // Handled by a registered `IBlockDisplayOverride` provider.
+    } else if is_liquid {
         let fhash: u64 = match disp_bm_opt {
             .Some(bm) => if bm.fluid_hash != 0u64 { bm.fluid_hash } else { disp_block_hash },
             .None => disp_block_hash,
@@ -1474,6 +1538,11 @@ pub fn build_block_probe_info(
         }
     }
 
+    // Cross-mod `IProbeInfoProvider` extensions.
+    if has_blk_info {
+        api_query_info_providers(providers, PROVIDER_KIND_BLOCK_INFO, CB_BLOCK_INFO, api_req.view_of(), mut info)
+    }
+
     .Some(move info)
 }
 
@@ -1531,11 +1600,52 @@ pub fn build_entity_probe_info(
     eid: ai.EntityId,
     einfo: marrow.EntityInfo,
 ) -> Option<ProbeInfo> needs { marrow.Core, marrow.WorldRead, marrow.Data, marrow.Assets } {
+    let empty_reg: ProviderRegistry = ProviderRegistry.new()
+    build_entity_probe_info_with_api(mut cat, cfg, empty_reg, 0u32, mode, eid, einfo, 0u64, 0u64, einfo.pos)
+}
+
+/// Builds the authoritative `ProbeInfo` for an entity, invoking registered `theoneprobe.api.v1`
+/// config, display-override, and info providers (zero overhead when `providers` is empty).
+pub fn build_entity_probe_info_with_api(
+    mut cat: CatalogCache,
+    cfg: TopConfig,
+    providers: ProviderRegistry,
+    player_id: u32,
+    mode: ProbeMode,
+    eid: ai.EntityId,
+    einfo: marrow.EntityInfo,
+    uuid_hi: u64,
+    uuid_lo: u64,
+    hit: marrow.Vec3d,
+) -> Option<ProbeInfo> needs { marrow.Core, marrow.WorldRead, marrow.Data, marrow.Assets } {
     catalog_ensure_loaded(mut cat)
     let type_id: str = catalog_entity_id(cat, einfo.type_hash)
     if !type_id.is_empty() && is_entity_blacklisted(cfg, type_id) {
         return .None
     }
+    if provider_registry_has(providers, PROVIDER_KIND_CONFIG) {
+        if api_query_entity_config(providers, cfg, mode, player_id, einfo.dim, eid.bits, einfo.type_hash, uuid_hi, uuid_lo, hit) is .Some(pcv) {
+            let eff_cfg: TopConfig = top_config_clone(cfg)
+            apply_probe_config_view(mut eff_cfg, pcv)
+            return build_entity_probe_info_inner(mut cat, eff_cfg, providers, player_id, mode, eid, einfo, uuid_hi, uuid_lo, hit, type_id)
+        }
+    }
+    build_entity_probe_info_inner(mut cat, cfg, providers, player_id, mode, eid, einfo, uuid_hi, uuid_lo, hit, type_id)
+}
+
+priv fn build_entity_probe_info_inner(
+    mut cat: CatalogCache,
+    cfg: TopConfig,
+    providers: ProviderRegistry,
+    player_id: u32,
+    mode: ProbeMode,
+    eid: ai.EntityId,
+    einfo: marrow.EntityInfo,
+    uuid_hi: u64,
+    uuid_lo: u64,
+    hit: marrow.Vec3d,
+    type_id: str,
+) -> Option<ProbeInfo> needs { marrow.Core, marrow.WorldRead, marrow.Data, marrow.Assets } {
     let ns: str = if type_id.is_empty() { "minecraft" } else { id_namespace(type_id) }
     let mod_name: str = resolve_mod_name(ns)
 
@@ -1559,7 +1669,21 @@ pub fn build_entity_probe_info(
     }
 
     let info: ProbeInfo = ProbeInfo.new()
-    add_standard_entity_header(mut info, cfg, mode, type_id, einfo.type_hash, eid.bits, disp, mod_name)
+    let has_ent_ov: bool = provider_registry_has(providers, PROVIDER_KIND_ENTITY_OVERRIDE)
+    let has_ent_info: bool = provider_registry_has(providers, PROVIDER_KIND_ENTITY_INFO)
+    let api_req: Vec<u8> = if has_ent_ov || has_ent_info {
+        encode_api_entity_req(mode, player_id, einfo.dim, eid.bits, einfo.type_hash, uuid_hi, uuid_lo, hit, .None)
+    } else {
+        Vec.new<u8>()
+    }
+    let header_overridden: bool = if has_ent_ov {
+        api_query_display_override(providers, PROVIDER_KIND_ENTITY_OVERRIDE, CB_ENTITY_OVERRIDE, api_req.view_of(), mut info)
+    } else {
+        false
+    }
+    if !header_overridden {
+        add_standard_entity_header(mut info, cfg, mode, type_id, einfo.type_hash, eid.bits, disp, mod_name)
+    }
 
     let d: EntityInspectData = entity_inspect_empty()
     if marrow.WorldRead.entity_details(eid) is .Some(ed) {
@@ -1675,6 +1799,9 @@ pub fn build_entity_probe_info(
     }
 
     add_entity_details(mut info, cfg, mode, d)
+    if has_ent_info {
+        api_query_info_providers(providers, PROVIDER_KIND_ENTITY_INFO, CB_ENTITY_INFO, api_req.view_of(), mut info)
+    }
     .Some(move info)
 }
 

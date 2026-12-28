@@ -1,0 +1,803 @@
+namespace theoneprobe
+
+// Cross-mod runtime provider and override API (`theoneprobe.api.v1`) exposed
+// over Marrow's synchronous `Core.service_*` bus.
+//
+// Matches upstream `ITheOneProbe` provider hooks:
+//   - `IProbeInfoProvider`       (`PROVIDER_KIND_BLOCK_INFO`,      `CB_BLOCK_INFO`)
+//   - `IProbeInfoEntityProvider` (`PROVIDER_KIND_ENTITY_INFO`,     `CB_ENTITY_INFO`)
+//   - `IBlockDisplayOverride`    (`PROVIDER_KIND_BLOCK_OVERRIDE`,  `CB_BLOCK_OVERRIDE`)
+//   - `IEntityDisplayOverride`   (`PROVIDER_KIND_ENTITY_OVERRIDE`, `CB_ENTITY_OVERRIDE`)
+//   - `IProbeConfigProvider`     (`PROVIDER_KIND_CONFIG`,          `CB_BLOCK_CONFIG` / `CB_ENTITY_CONFIG`)
+//   - `createProbeConfig`        (`OP_GET_DEFAULT_CONFIG`)
+//
+// Arbitrary client-side `IElementFactory` renderers are not exposed because
+// Marrow mods are isolated native `.bmod` modules without shared JVM
+// classloading or arbitrary callbacks inside TOP's HUD pass. Providers compose
+// tooltips from all 11 built-in `ElementKind` nodes using `codec.blood`'s
+// bounded `ProbeInfo` wire format.
+
+/// Canonical `provides` token declared in `marrow.blood`.
+pub const API_SERVICE_ID: str = "theoneprobe.api.v1"
+/// Wire version of `theoneprobe.api.v1`.
+pub const API_VERSION: u16 = 1u16
+/// Number of built-in `ElementKind` variants (`0..=10`).
+pub const API_ELEMENT_KIND_COUNT: u16 = 11u16
+
+/// Maximum concurrently registered cross-mod providers across all mod slots.
+pub const MAX_API_PROVIDERS: u64 = 64u64
+/// Maximum accepted response byte length from a single provider callback (`16 KiB`).
+pub const MAX_API_REPLY_BYTES: u64 = 16_384u64
+/// Maximum non-root `ProbeNode` elements appended from a single provider reply.
+pub const MAX_API_NODES_PER_REPLY: u64 = 64u64
+
+/// Provider kind bit: `IProbeInfoProvider` (appends block tooltip elements).
+pub const PROVIDER_KIND_BLOCK_INFO: u16 = 1u16 << 0u16
+/// Provider kind bit: `IProbeInfoEntityProvider` (appends entity tooltip elements).
+pub const PROVIDER_KIND_ENTITY_INFO: u16 = 1u16 << 1u16
+/// Provider kind bit: `IBlockDisplayOverride` (replaces standard block header).
+pub const PROVIDER_KIND_BLOCK_OVERRIDE: u16 = 1u16 << 2u16
+/// Provider kind bit: `IEntityDisplayOverride` (replaces standard entity header).
+pub const PROVIDER_KIND_ENTITY_OVERRIDE: u16 = 1u16 << 3u16
+/// Provider kind bit: `IProbeConfigProvider` (overrides per-target `IProbeConfig` fields).
+pub const PROVIDER_KIND_CONFIG: u16 = 1u16 << 4u16
+/// Bitmask of all supported `PROVIDER_KIND_*` flags.
+pub const PROVIDER_KIND_ALL: u16 = 0x001Fu16
+
+/// Inbound opcode: query API version, supported kinds, and registry capacity (`0` B req -> `12` B resp).
+pub const OP_API_VERSION: u16 = 1u16
+/// Inbound opcode: register or update a caller-owned provider service (`16` B req -> `4` B resp).
+pub const OP_REGISTER_PROVIDER: u16 = 2u16
+/// Inbound opcode: unregister a caller-owned provider service (`8` B req -> `4` B resp).
+pub const OP_UNREGISTER_PROVIDER: u16 = 3u16
+/// Inbound opcode: read the server's default `IProbeConfig` snapshot (`0` B req -> `23` B resp).
+pub const OP_GET_DEFAULT_CONFIG: u16 = 4u16
+
+/// Outbound callback opcode: per-block `IProbeConfigProvider` (`85` B req -> `0` or `25` B resp).
+pub const CB_BLOCK_CONFIG: u16 = 100u16
+/// Outbound callback opcode: `IBlockDisplayOverride` (`64` B req -> `0` B, `[0]`, or `[1] + ProbeInfo`).
+pub const CB_BLOCK_OVERRIDE: u16 = 101u16
+/// Outbound callback opcode: `IProbeInfoProvider` (`64` B req -> `0` B or `ProbeInfo`).
+pub const CB_BLOCK_INFO: u16 = 102u16
+/// Outbound callback opcode: per-entity `IProbeConfigProvider` (`93` B req -> `0` or `25` B resp).
+pub const CB_ENTITY_CONFIG: u16 = 103u16
+/// Outbound callback opcode: `IEntityDisplayOverride` (`72` B req -> `0` B, `[0]`, or `[1] + ProbeInfo`).
+pub const CB_ENTITY_OVERRIDE: u16 = 104u16
+/// Outbound callback opcode: `IProbeInfoEntityProvider` (`72` B req -> `0` B or `ProbeInfo`).
+pub const CB_ENTITY_INFO: u16 = 105u16
+
+/// Status byte: call succeeded.
+pub const API_STATUS_OK: u8 = 0u8
+/// Status byte: malformed or out-of-range request payload.
+pub const API_STATUS_BAD_REQ: u8 = 1u8
+/// Status byte: caller does not own the target `provider_service_hash`.
+pub const API_STATUS_FORBIDDEN: u8 = 2u8
+/// Status byte: target `provider_service_hash` is not registered.
+pub const API_STATUS_NOT_FOUND: u8 = 3u8
+/// Status byte: provider registry reached `MAX_API_PROVIDERS`.
+pub const API_STATUS_FULL: u8 = 4u8
+/// Status byte: unknown inbound opcode.
+pub const API_STATUS_UNKNOWN_OP: u8 = 5u8
+
+/// Exact byte length of `OP_REGISTER_PROVIDER` request (`service_hash: u64, kinds: u16, reserved: u16, priority: i32`).
+pub const API_REGISTER_REQ_BYTES: u64 = 16u64
+/// Exact byte length of `OP_UNREGISTER_PROVIDER` request (`service_hash: u64`).
+pub const API_UNREGISTER_REQ_BYTES: u64 = 8u64
+/// Exact byte length of `OP_API_VERSION` response.
+pub const API_VERSION_RESP_BYTES: u64 = 12u64
+/// Exact byte length of standard status responses (`status: u8, reserved: u8, registered_count: u16`).
+pub const API_STATUS_RESP_BYTES: u64 = 4u64
+/// Exact byte length of an encoded `ProbeConfigView` (`2` mode bytes + `19` `ConfigMode` bytes).
+pub const API_CONFIG_VIEW_BYTES: u64 = 21u64
+/// Exact byte length of a `CB_*_CONFIG` patch reply (`mask: u32` + `21` field bytes).
+pub const API_CONFIG_PATCH_BYTES: u64 = 25u64
+/// Exact byte length of `OP_GET_DEFAULT_CONFIG` response (`status: u8, reserved: u8` + `21` field bytes).
+pub const API_DEFAULT_CONFIG_RESP_BYTES: u64 = 23u64
+/// Exact byte length of a block callback request (`CB_BLOCK_OVERRIDE`, `CB_BLOCK_INFO`).
+pub const API_BLOCK_REQ_BYTES: u64 = 64u64
+/// Exact byte length of an entity callback request (`CB_ENTITY_OVERRIDE`, `CB_ENTITY_INFO`).
+pub const API_ENTITY_REQ_BYTES: u64 = 72u64
+
+/// `ProbeConfigPatch` mask bit for `show_rf` (`0..=2`).
+pub const CFG_BIT_SHOW_RF: u32 = 1u32 << 0u32
+/// `ProbeConfigPatch` mask bit for `show_tank` (`0..=3`).
+pub const CFG_BIT_SHOW_TANK: u32 = 1u32 << 1u32
+/// `ProbeConfigPatch` mask bit for `show_mod_name`.
+pub const CFG_BIT_SHOW_MOD_NAME: u32 = 1u32 << 2u32
+/// `ProbeConfigPatch` mask bit for `show_harvest_level`.
+pub const CFG_BIT_SHOW_HARVEST_LEVEL: u32 = 1u32 << 3u32
+/// `ProbeConfigPatch` mask bit for `show_can_be_harvested`.
+pub const CFG_BIT_SHOW_CAN_BE_HARVESTED: u32 = 1u32 << 4u32
+/// `ProbeConfigPatch` mask bit for `show_crop_percentage`.
+pub const CFG_BIT_SHOW_CROP_PERCENTAGE: u32 = 1u32 << 5u32
+/// `ProbeConfigPatch` mask bit for `show_chest_contents`.
+pub const CFG_BIT_SHOW_CHEST_CONTENTS: u32 = 1u32 << 6u32
+/// `ProbeConfigPatch` mask bit for `show_chest_contents_detailed`.
+pub const CFG_BIT_SHOW_CHEST_CONTENTS_DETAILED: u32 = 1u32 << 7u32
+/// `ProbeConfigPatch` mask bit for `show_redstone`.
+pub const CFG_BIT_SHOW_REDSTONE: u32 = 1u32 << 8u32
+/// `ProbeConfigPatch` mask bit for `show_mob_health`.
+pub const CFG_BIT_SHOW_MOB_HEALTH: u32 = 1u32 << 9u32
+/// `ProbeConfigPatch` mask bit for `show_mob_growth`.
+pub const CFG_BIT_SHOW_MOB_GROWTH: u32 = 1u32 << 10u32
+/// `ProbeConfigPatch` mask bit for `show_mob_potion_effects`.
+pub const CFG_BIT_SHOW_MOB_POTION_EFFECTS: u32 = 1u32 << 11u32
+/// `ProbeConfigPatch` mask bit for `show_lever_setting`.
+pub const CFG_BIT_SHOW_LEVER_SETTING: u32 = 1u32 << 12u32
+/// `ProbeConfigPatch` mask bit for `show_tank_setting`.
+pub const CFG_BIT_SHOW_TANK_SETTING: u32 = 1u32 << 13u32
+/// `ProbeConfigPatch` mask bit for `show_brew_stand_setting`.
+pub const CFG_BIT_SHOW_BREW_STAND_SETTING: u32 = 1u32 << 14u32
+/// `ProbeConfigPatch` mask bit for `show_mob_spawner_setting`.
+pub const CFG_BIT_SHOW_MOB_SPAWNER_SETTING: u32 = 1u32 << 15u32
+/// `ProbeConfigPatch` mask bit for `show_animal_owner_setting`.
+pub const CFG_BIT_SHOW_ANIMAL_OWNER_SETTING: u32 = 1u32 << 16u32
+/// `ProbeConfigPatch` mask bit for `show_horse_stat_setting`.
+pub const CFG_BIT_SHOW_HORSE_STAT_SETTING: u32 = 1u32 << 17u32
+/// `ProbeConfigPatch` mask bit for `show_silverfish`.
+pub const CFG_BIT_SHOW_SILVERFISH: u32 = 1u32 << 18u32
+/// `ProbeConfigPatch` mask bit for `show_noteblock`.
+pub const CFG_BIT_SHOW_NOTEBLOCK: u32 = 1u32 << 19u32
+/// `ProbeConfigPatch` mask bit for `show_skull_info`.
+pub const CFG_BIT_SHOW_SKULL_INFO: u32 = 1u32 << 20u32
+/// Bitmask of all 21 valid `CFG_BIT_*` flags.
+pub const CFG_MASK_ALL: u32 = (1u32 << 21u32) - 1u32
+
+/// Returns `marrow.service_hash("theoneprobe.api.v1")`.
+@budget(max_heap_allocs: 0)
+pub fn api_service_hash() -> u64 {
+    marrow.service_hash(API_SERVICE_ID)
+}
+
+/// Converts a `ConfigMode` to its wire byte (`0..=2`).
+@budget(max_heap_allocs: 0)
+pub fn config_mode_to_u8(m: ConfigMode) -> u8 {
+    match m {
+        .Not => 0u8,
+        .Normal => 1u8,
+        .Extended => 2u8,
+    }
+}
+
+/// Decodes a `ConfigMode` from its wire byte (`0..=2`).
+@budget(max_heap_allocs: 0)
+pub fn config_mode_from_u8(v: u8) -> Option<ConfigMode> {
+    match v {
+        0u8 => .Some(.Not),
+        1u8 => .Some(.Normal),
+        2u8 => .Some(.Extended),
+        _ => .None,
+    }
+}
+
+/// One registered cross-mod provider entry, isolated by `owner_slot`.
+@derive(Copy, Eq)
+pub struct ApiProviderEntry {
+    /// Authenticated Marrow mod slot that registered this entry.
+    pub owner_slot: u32
+    /// Target `service_hash` invoked via `Core.service_call` for callbacks.
+    pub service_hash: u64
+    /// Non-zero subset of `PROVIDER_KIND_ALL`.
+    pub kinds: u16
+    /// Execution order (lower runs first; ties keep registration order via `seq`).
+    pub priority: i32
+    /// Monotonic registration sequence number for deterministic tie-breaking.
+    pub seq: u64
+}
+
+/// Bounded, owner-isolated table of registered cross-mod providers.
+pub struct ProviderRegistry {
+    /// Registered providers sorted by `(priority, seq)`.
+    pub entries: Vec<ApiProviderEntry>
+    /// Cached bitwise OR of `entry.kinds` across `entries` (zero-cost fast path).
+    pub active_kinds: u16
+    /// Monotonic sequence counter for deterministic tie-breaking.
+    pub next_seq: u64
+}
+
+/// Creates an empty `ProviderRegistry` with zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn ProviderRegistry.new() -> ProviderRegistry {
+    ProviderRegistry {
+        entries: Vec.new<ApiProviderEntry>(),
+        active_kinds: 0u16,
+        next_seq: 0u64,
+    }
+}
+
+/// Returns `true` when at least one registered provider handles any bit in `kind_mask`.
+@budget(max_heap_allocs: 0)
+pub fn provider_registry_has(reg: ProviderRegistry, kind_mask: u16) -> bool {
+    (reg.active_kinds & kind_mask) != 0u16
+}
+
+priv fn provider_registry_recompute_kinds(mut reg: ProviderRegistry) {
+    let mask: u16 = 0u16
+    let i: u64 = 0u64
+    while i < reg.entries.len() {
+        mask = mask | reg.entries[i].kinds
+        i += 1u64
+    }
+    reg.active_kinds = mask
+}
+
+priv fn provider_entry_before(a: ApiProviderEntry, b: ApiProviderEntry) -> bool {
+    if a.priority != b.priority {
+        a.priority < b.priority
+    } else {
+        a.seq < b.seq
+    }
+}
+
+priv fn provider_registry_sort(mut reg: ProviderRegistry) {
+    let i: u64 = 1u64
+    while i < reg.entries.len() {
+        let j: u64 = i
+        while j > 0u64 && provider_entry_before(reg.entries[j], reg.entries[j - 1u64]) {
+            let tmp: ApiProviderEntry = reg.entries[j]
+            reg.entries[j] = reg.entries[j - 1u64]
+            reg.entries[j - 1u64] = tmp
+            j -= 1u64
+        }
+        i += 1u64
+    }
+}
+
+/// Registers or updates a provider owned by `caller_slot`. Returns an `API_STATUS_*` byte.
+pub fn provider_registry_register(
+    mut reg: ProviderRegistry,
+    caller_slot: u32,
+    provider_hash: u64,
+    kinds: u16,
+    priority: i32,
+) -> u8 {
+    if provider_hash == 0u64 || provider_hash == api_service_hash() {
+        return API_STATUS_BAD_REQ
+    }
+    if kinds == 0u16 || (kinds & (~PROVIDER_KIND_ALL)) != 0u16 {
+        return API_STATUS_BAD_REQ
+    }
+    let i: u64 = 0u64
+    while i < reg.entries.len() {
+        if reg.entries[i].service_hash == provider_hash {
+            if reg.entries[i].owner_slot != caller_slot {
+                return API_STATUS_FORBIDDEN
+            }
+            reg.entries[i].kinds = kinds
+            reg.entries[i].priority = priority
+            provider_registry_sort(mut reg)
+            provider_registry_recompute_kinds(mut reg)
+            return API_STATUS_OK
+        }
+        i += 1u64
+    }
+    if reg.entries.len() >= MAX_API_PROVIDERS {
+        return API_STATUS_FULL
+    }
+    let seq: u64 = reg.next_seq
+    reg.next_seq = std.u64.saturating_add(reg.next_seq, 1u64)
+    reg.entries.push(ApiProviderEntry {
+        owner_slot: caller_slot,
+        service_hash: provider_hash,
+        kinds,
+        priority,
+        seq,
+    })
+    provider_registry_sort(mut reg)
+    reg.active_kinds = reg.active_kinds | kinds
+    API_STATUS_OK
+}
+
+/// Unregisters a provider owned by `caller_slot`, preserving order. Returns an `API_STATUS_*` byte.
+pub fn provider_registry_unregister(
+    mut reg: ProviderRegistry,
+    caller_slot: u32,
+    provider_hash: u64,
+) -> u8 {
+    if provider_hash == 0u64 {
+        return API_STATUS_BAD_REQ
+    }
+    let i: u64 = 0u64
+    while i < reg.entries.len() {
+        if reg.entries[i].service_hash == provider_hash {
+            if reg.entries[i].owner_slot != caller_slot {
+                return API_STATUS_FORBIDDEN
+            }
+            let j: u64 = i
+            while j + 1u64 < reg.entries.len() {
+                reg.entries[j] = reg.entries[j + 1u64]
+                j += 1u64
+            }
+            let _: bool = try { let _ = reg.entries.pop()?; true } catch { NotFound { .. } => false }
+            provider_registry_recompute_kinds(mut reg)
+            return API_STATUS_OK
+        }
+        i += 1u64
+    }
+    API_STATUS_NOT_FOUND
+}
+
+/// Copyable snapshot of the 21 upstream `IProbeConfig` fields exposed to `IProbeConfigProvider`.
+@derive(Copy, Eq)
+pub struct ProbeConfigView {
+    /// Raw field bytes indexed by `CFG_BIT_*` bit position (`0..21`).
+    pub fields: [u8; 21]
+}
+
+/// Extracts a `ProbeConfigView` from `cfg`.
+@budget(max_heap_allocs: 0)
+pub fn probe_config_view_from(cfg: TopConfig) -> ProbeConfigView {
+    let f: [u8; 21] = [0u8; 21]
+    f[0u64] = cfg.show_rf
+    f[1u64] = cfg.show_tank
+    f[2u64] = config_mode_to_u8(cfg.show_mod_name)
+    f[3u64] = config_mode_to_u8(cfg.show_harvest_level)
+    f[4u64] = config_mode_to_u8(cfg.show_can_be_harvested)
+    f[5u64] = config_mode_to_u8(cfg.show_crop_percentage)
+    f[6u64] = config_mode_to_u8(cfg.show_chest_contents)
+    f[7u64] = config_mode_to_u8(cfg.show_chest_contents_detailed)
+    f[8u64] = config_mode_to_u8(cfg.show_redstone)
+    f[9u64] = config_mode_to_u8(cfg.show_mob_health)
+    f[10u64] = config_mode_to_u8(cfg.show_mob_growth)
+    f[11u64] = config_mode_to_u8(cfg.show_mob_potion_effects)
+    f[12u64] = config_mode_to_u8(cfg.show_lever_setting)
+    f[13u64] = config_mode_to_u8(cfg.show_tank_setting)
+    f[14u64] = config_mode_to_u8(cfg.show_brew_stand_setting)
+    f[15u64] = config_mode_to_u8(cfg.show_mob_spawner_setting)
+    f[16u64] = config_mode_to_u8(cfg.show_animal_owner_setting)
+    f[17u64] = config_mode_to_u8(cfg.show_horse_stat_setting)
+    f[18u64] = config_mode_to_u8(cfg.show_silverfish)
+    f[19u64] = config_mode_to_u8(cfg.show_noteblock)
+    f[20u64] = config_mode_to_u8(cfg.show_skull_info)
+    ProbeConfigView { fields: f }
+}
+
+/// Applies a validated `ProbeConfigView` onto `cfg`.
+pub fn apply_probe_config_view(mut cfg: TopConfig, v: ProbeConfigView) {
+    if v.fields[0u64] <= 2u8 { cfg.show_rf = v.fields[0u64] }
+    if v.fields[1u64] <= 3u8 { cfg.show_tank = v.fields[1u64] }
+    if config_mode_from_u8(v.fields[2u64]) is .Some(m) { cfg.show_mod_name = m }
+    if config_mode_from_u8(v.fields[3u64]) is .Some(m) { cfg.show_harvest_level = m }
+    if config_mode_from_u8(v.fields[4u64]) is .Some(m) { cfg.show_can_be_harvested = m }
+    if config_mode_from_u8(v.fields[5u64]) is .Some(m) { cfg.show_crop_percentage = m }
+    if config_mode_from_u8(v.fields[6u64]) is .Some(m) { cfg.show_chest_contents = m }
+    if config_mode_from_u8(v.fields[7u64]) is .Some(m) { cfg.show_chest_contents_detailed = m }
+    if config_mode_from_u8(v.fields[8u64]) is .Some(m) { cfg.show_redstone = m }
+    if config_mode_from_u8(v.fields[9u64]) is .Some(m) { cfg.show_mob_health = m }
+    if config_mode_from_u8(v.fields[10u64]) is .Some(m) { cfg.show_mob_growth = m }
+    if config_mode_from_u8(v.fields[11u64]) is .Some(m) { cfg.show_mob_potion_effects = m }
+    if config_mode_from_u8(v.fields[12u64]) is .Some(m) { cfg.show_lever_setting = m }
+    if config_mode_from_u8(v.fields[13u64]) is .Some(m) { cfg.show_tank_setting = m }
+    if config_mode_from_u8(v.fields[14u64]) is .Some(m) { cfg.show_brew_stand_setting = m }
+    if config_mode_from_u8(v.fields[15u64]) is .Some(m) { cfg.show_mob_spawner_setting = m }
+    if config_mode_from_u8(v.fields[16u64]) is .Some(m) { cfg.show_animal_owner_setting = m }
+    if config_mode_from_u8(v.fields[17u64]) is .Some(m) { cfg.show_horse_stat_setting = m }
+    if config_mode_from_u8(v.fields[18u64]) is .Some(m) { cfg.show_silverfish = m }
+    if config_mode_from_u8(v.fields[19u64]) is .Some(m) { cfg.show_noteblock = m }
+    if config_mode_from_u8(v.fields[20u64]) is .Some(m) { cfg.show_skull_info = m }
+}
+
+/// Encodes a 25-byte `CB_*_CONFIG` patch reply (`mask: u32` LE + `21` field bytes).
+pub fn encode_config_patch(mask: u32, view: ProbeConfigView) -> Vec<u8> {
+    let w: prim.ByteWriter = prim.ByteWriter.with_capacity(API_CONFIG_PATCH_BYTES)
+    w.push_u32_le(mask & CFG_MASK_ALL)
+    w.push_bytes(view.fields)
+    w.into_vec()
+}
+
+/// Strictly validates and applies a 25-byte `CB_*_CONFIG` patch reply to `view`.
+/// Returns `true` when at least one field was updated; rejects the entire patch
+/// (returning `false` without mutating `view`) on any malformed byte.
+@budget(max_heap_allocs: 0)
+pub fn apply_config_patch_bytes(mut view: ProbeConfigView, raw: [u8]) -> bool {
+    if raw.len() != API_CONFIG_PATCH_BYTES {
+        return false
+    }
+    let mask: u32 = wire.get_u32_le(raw, 0u64)
+    if mask == 0u32 || (mask & (~CFG_MASK_ALL)) != 0u32 {
+        return false
+    }
+    // Validate every selected field before mutating `view`.
+    let i: u64 = 0u64
+    while i < 21u64 {
+        let bit: u32 = 1u32 << i.to_u32()
+        if (mask & bit) != 0u32 {
+            let val: u8 = raw[4u64 + i]
+            let max_v: u8 = if i == 1u64 { 3u8 } else { 2u8 }
+            if val > max_v {
+                return false
+            }
+        }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < 21u64 {
+        let bit: u32 = 1u32 << j.to_u32()
+        if (mask & bit) != 0u32 {
+            view.fields[j] = raw[4u64 + j]
+        }
+        j += 1u64
+    }
+    true
+}
+
+/// Encodes a 16-byte `OP_REGISTER_PROVIDER` request.
+pub fn encode_register_provider_req(provider_hash: u64, kinds: u16, priority: i32) -> Vec<u8> {
+    let w: prim.ByteWriter = prim.ByteWriter.with_capacity(API_REGISTER_REQ_BYTES)
+    w.push_u64_le(provider_hash)
+    w.push_u16_le(kinds)
+    w.push_u16_le(0u16)
+    w.push_i32_le(priority)
+    w.into_vec()
+}
+
+/// Encodes an 8-byte `OP_UNREGISTER_PROVIDER` request.
+pub fn encode_unregister_provider_req(provider_hash: u64) -> Vec<u8> {
+    let w: prim.ByteWriter = prim.ByteWriter.with_capacity(API_UNREGISTER_REQ_BYTES)
+    w.push_u64_le(provider_hash)
+    w.into_vec()
+}
+
+/// Encodes a 4-byte standard status response (`status, 0, registered_count`).
+pub fn encode_api_status_resp(status: u8, registered_count: u16) -> Vec<u8> {
+    let w: prim.ByteWriter = prim.ByteWriter.with_capacity(API_STATUS_RESP_BYTES)
+    w.push_u8(status)
+    w.push_u8(0u8)
+    w.push_u16_le(registered_count)
+    w.into_vec()
+}
+
+/// Encodes a `CB_BLOCK_OVERRIDE` / `CB_ENTITY_OVERRIDE` reply (`[0]` when unhandled,
+/// or `[1] + ProbeInfo` when handled). Returns `.None` if `info` exceeds `MAX_API_REPLY_BYTES - 1`.
+pub fn encode_override_reply(handled: bool, info: Option<ProbeInfo>) -> Option<Vec<u8>> {
+    if !handled {
+        let out: Vec<u8> = [0u8]
+        return .Some(move out)
+    }
+    let body: Vec<u8> = match info {
+        .Some(pi) => {
+            let .Some(b) = encode_probe_info_bytes(pi) else { return .None }
+            b
+        },
+        .None => [0u8],
+    }
+    if body.len() + 1u64 > MAX_API_REPLY_BYTES {
+        return .None
+    }
+    let w: prim.ByteWriter = prim.ByteWriter.with_capacity(1u64 + body.len())
+    w.push_u8(1u8)
+    w.push_bytes(body.view_of())
+    .Some(w.into_vec())
+}
+
+/// Encodes a 64-byte block callback request (plus optional 21-byte `ProbeConfigView` for `CB_BLOCK_CONFIG`).
+pub fn encode_api_block_req(
+    mode: ProbeMode,
+    face: u8,
+    player_id: u32,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    state_id: u32,
+    block_hash: u64,
+    hit: marrow.Vec3d,
+    cfg_view: Option<ProbeConfigView>,
+) -> Vec<u8> {
+    let extra: u64 = if cfg_view.is_some() { API_CONFIG_VIEW_BYTES } else { 0u64 }
+    let w: prim.ByteWriter = prim.ByteWriter.with_capacity(API_BLOCK_REQ_BYTES + extra)
+    w.push_u16_le(API_VERSION)
+    w.push_u8(probe_mode_to_u8(mode))
+    w.push_u8(face)
+    w.push_u32_le(player_id)
+    w.push_i32_le(dim)
+    w.push_i32_le(x)
+    w.push_i32_le(y)
+    w.push_i32_le(z)
+    w.push_u32_le(state_id)
+    w.push_u32_le(0u32)
+    w.push_u64_le(block_hash)
+    w.push_f64_le(if std.f64.is_finite(hit.x) { hit.x } else { 0.0f64 })
+    w.push_f64_le(if std.f64.is_finite(hit.y) { hit.y } else { 0.0f64 })
+    w.push_f64_le(if std.f64.is_finite(hit.z) { hit.z } else { 0.0f64 })
+    if cfg_view is .Some(cv) {
+        w.push_bytes(cv.fields)
+    }
+    w.into_vec()
+}
+
+/// Encodes a 72-byte entity callback request (plus optional 21-byte `ProbeConfigView` for `CB_ENTITY_CONFIG`).
+pub fn encode_api_entity_req(
+    mode: ProbeMode,
+    player_id: u32,
+    dim: i32,
+    entity_bits: u64,
+    type_hash: u64,
+    uuid_hi: u64,
+    uuid_lo: u64,
+    hit: marrow.Vec3d,
+    cfg_view: Option<ProbeConfigView>,
+) -> Vec<u8> {
+    let extra: u64 = if cfg_view.is_some() { API_CONFIG_VIEW_BYTES } else { 0u64 }
+    let w: prim.ByteWriter = prim.ByteWriter.with_capacity(API_ENTITY_REQ_BYTES + extra)
+    w.push_u16_le(API_VERSION)
+    w.push_u8(probe_mode_to_u8(mode))
+    w.push_u8(0u8)
+    w.push_u32_le(player_id)
+    w.push_i32_le(dim)
+    w.push_u32_le(0u32)
+    w.push_u64_le(entity_bits)
+    w.push_u64_le(type_hash)
+    w.push_u64_le(uuid_hi)
+    w.push_u64_le(uuid_lo)
+    w.push_f64_le(if std.f64.is_finite(hit.x) { hit.x } else { 0.0f64 })
+    w.push_f64_le(if std.f64.is_finite(hit.y) { hit.y } else { 0.0f64 })
+    w.push_f64_le(if std.f64.is_finite(hit.z) { hit.z } else { 0.0f64 })
+    if cfg_view is .Some(cv) {
+        w.push_bytes(cv.fields)
+    }
+    w.into_vec()
+}
+
+/// Handles one inbound `theoneprobe.api.v1` service call against `srv`.
+/// Returns an empty `Vec<u8>` when `service_hash != api_service_hash()`.
+pub fn handle_api_service_call(
+    mut srv: ServerState,
+    caller_slot: u32,
+    caller_caps: u64,
+    service_hash: u64,
+    op: u16,
+    req: [u8],
+) -> Vec<u8> {
+    let _: u64 = caller_caps
+    if service_hash != api_service_hash() {
+        return Vec.new<u8>()
+    }
+    let cnt: u16 = srv.providers.entries.len().to_u16()
+    if op == OP_API_VERSION {
+        if req.len() != 0u64 {
+            return encode_api_status_resp(API_STATUS_BAD_REQ, cnt)
+        }
+        let w: prim.ByteWriter = prim.ByteWriter.with_capacity(API_VERSION_RESP_BYTES)
+        w.push_u8(API_STATUS_OK)
+        w.push_u8(PROTO_VERSION)
+        w.push_u16_le(API_VERSION)
+        w.push_u16_le(PROVIDER_KIND_ALL)
+        w.push_u16_le(MAX_API_PROVIDERS.to_u16())
+        w.push_u16_le(cnt)
+        w.push_u16_le(API_ELEMENT_KIND_COUNT)
+        return w.into_vec()
+    }
+    if op == OP_REGISTER_PROVIDER {
+        if req.len() != API_REGISTER_REQ_BYTES {
+            return encode_api_status_resp(API_STATUS_BAD_REQ, cnt)
+        }
+        let ph: u64 = wire.get_u64_le(req, 0u64)
+        let kinds: u16 = wire.get_u16_le(req, 8u64)
+        let reserved: u16 = wire.get_u16_le(req, 10u64)
+        let prio: i32 = wire.get_i32_le(req, 12u64)
+        if reserved != 0u16 {
+            return encode_api_status_resp(API_STATUS_BAD_REQ, cnt)
+        }
+        let st: u8 = provider_registry_register(mut srv.providers, caller_slot, ph, kinds, prio)
+        return encode_api_status_resp(st, srv.providers.entries.len().to_u16())
+    }
+    if op == OP_UNREGISTER_PROVIDER {
+        if req.len() != API_UNREGISTER_REQ_BYTES {
+            return encode_api_status_resp(API_STATUS_BAD_REQ, cnt)
+        }
+        let ph: u64 = wire.get_u64_le(req, 0u64)
+        let st: u8 = provider_registry_unregister(mut srv.providers, caller_slot, ph)
+        return encode_api_status_resp(st, srv.providers.entries.len().to_u16())
+    }
+    if op == OP_GET_DEFAULT_CONFIG {
+        if req.len() != 0u64 {
+            return encode_api_status_resp(API_STATUS_BAD_REQ, cnt)
+        }
+        let cv: ProbeConfigView = probe_config_view_from(srv.cfg)
+        let w: prim.ByteWriter = prim.ByteWriter.with_capacity(API_DEFAULT_CONFIG_RESP_BYTES)
+        w.push_u8(API_STATUS_OK)
+        w.push_u8(0u8)
+        w.push_bytes(cv.fields)
+        return w.into_vec()
+    }
+    encode_api_status_resp(API_STATUS_UNKNOWN_OP, cnt)
+}
+
+/// Appends all non-root children of `src` under `dst`'s root (`0`), remapping parent
+/// indices and enforcing `max_add`, `MAX_PROBE_ELEMENTS`, and `MAX_PROBE_DEPTH`.
+/// Returns the number of appended nodes, or `0` if rejected (fail-closed, no partial append).
+pub fn probe_append_children(mut dst: ProbeInfo, src: ProbeInfo, max_add: u64) -> u32 {
+    if src.nodes.len() <= 1u64 || dst.nodes.len() == 0u64 {
+        return 0u32
+    }
+    let add_n: u64 = src.nodes.len() - 1u64
+    if add_n > max_add || dst.nodes.len() > MAX_PROBE_ELEMENTS || add_n > MAX_PROBE_ELEMENTS - dst.nodes.len() {
+        return 0u32
+    }
+    // Pre-validate every parent index, panel kind, and depth so append cannot leave a partial tree.
+    let depths: Vec<u32> = Vec.filled<u32>(src.nodes.len(), 0u32)
+    let v: u64 = 1u64
+    while v < src.nodes.len() {
+        let p: u32 = src.nodes[v].parent
+        if p == NODE_NONE || p.to_u64() >= v {
+            return 0u32
+        }
+        let pk: ElementKind = src.nodes[p.to_u64()].kind
+        if pk != .Vertical && pk != .Horizontal {
+            return 0u32
+        }
+        let d: u32 = depths[p.to_u64()] + 1u32
+        if d > MAX_PROBE_DEPTH {
+            return 0u32
+        }
+        depths[v] = d
+        v += 1u64
+    }
+    let remap: Vec<u32> = Vec.filled<u32>(src.nodes.len(), NODE_NONE)
+    remap[0u64] = 0u32
+    let added: u32 = 0u32
+    let i: u64 = 1u64
+    while i < src.nodes.len() {
+        let sp: u64 = src.nodes[i].parent.to_u64()
+        let dp: u32 = remap[sp]
+        let node: ProbeNode = probe_node_clone(src.nodes[i])
+        let new_idx: u32 = probe_push_child(mut dst, dp, move node)
+        if new_idx == NODE_NONE {
+            break
+        }
+        remap[i] = new_idx
+        added += 1u32
+        i += 1u64
+    }
+    added
+}
+
+priv fn api_append_probe_reply(mut info: ProbeInfo, raw: [u8]) -> bool {
+    if raw.len() == 0u64 || raw.len() > MAX_API_REPLY_BYTES {
+        return false
+    }
+    let .Some(opt_pi) = decode_probe_info_bytes(raw) else {
+        return false
+    }
+    let .Some(src) = opt_pi else {
+        return true
+    }
+    if src.nodes.len() <= 1u64 {
+        return true
+    }
+    probe_append_children(mut info, src, MAX_API_NODES_PER_REPLY) > 0u32
+}
+
+/// Queries all registered `PROVIDER_KIND_CONFIG` providers for a block.
+/// Returns `.Some(updated_view)` only when at least one provider returned a valid patch.
+pub fn api_query_block_config(
+    reg: ProviderRegistry,
+    cfg: TopConfig,
+    mode: ProbeMode,
+    face: u8,
+    player_id: u32,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    state_id: u32,
+    block_hash: u64,
+    hit: marrow.Vec3d,
+) -> Option<ProbeConfigView> needs { marrow.Core } {
+    if !provider_registry_has(reg, PROVIDER_KIND_CONFIG) {
+        return .None
+    }
+    let view: ProbeConfigView = probe_config_view_from(cfg)
+    let changed: bool = false
+    let out: [u8; 64] = [0u8; 64]
+    let i: u64 = 0u64
+    while i < reg.entries.len() {
+        let e: ApiProviderEntry = reg.entries[i]
+        if (e.kinds & PROVIDER_KIND_CONFIG) != 0u16 {
+            let req: Vec<u8> = encode_api_block_req(mode, face, player_id, dim, x, y, z, state_id, block_hash, hit, .Some(view))
+            let n: i64 = marrow.Core.service_call(e.service_hash, CB_BLOCK_CONFIG, req.view_of(), mut out)
+            if n == API_CONFIG_PATCH_BYTES.to_i64() {
+                if apply_config_patch_bytes(mut view, out[0u64..API_CONFIG_PATCH_BYTES]) {
+                    changed = true
+                }
+            }
+        }
+        i += 1u64
+    }
+    if changed { .Some(view) } else { .None }
+}
+
+/// Queries all registered `PROVIDER_KIND_CONFIG` providers for an entity.
+/// Returns `.Some(updated_view)` only when at least one provider returned a valid patch.
+pub fn api_query_entity_config(
+    reg: ProviderRegistry,
+    cfg: TopConfig,
+    mode: ProbeMode,
+    player_id: u32,
+    dim: i32,
+    entity_bits: u64,
+    type_hash: u64,
+    uuid_hi: u64,
+    uuid_lo: u64,
+    hit: marrow.Vec3d,
+) -> Option<ProbeConfigView> needs { marrow.Core } {
+    if !provider_registry_has(reg, PROVIDER_KIND_CONFIG) {
+        return .None
+    }
+    let view: ProbeConfigView = probe_config_view_from(cfg)
+    let changed: bool = false
+    let out: [u8; 64] = [0u8; 64]
+    let i: u64 = 0u64
+    while i < reg.entries.len() {
+        let e: ApiProviderEntry = reg.entries[i]
+        if (e.kinds & PROVIDER_KIND_CONFIG) != 0u16 {
+            let req: Vec<u8> = encode_api_entity_req(mode, player_id, dim, entity_bits, type_hash, uuid_hi, uuid_lo, hit, .Some(view))
+            let n: i64 = marrow.Core.service_call(e.service_hash, CB_ENTITY_CONFIG, req.view_of(), mut out)
+            if n == API_CONFIG_PATCH_BYTES.to_i64() {
+                if apply_config_patch_bytes(mut view, out[0u64..API_CONFIG_PATCH_BYTES]) {
+                    changed = true
+                }
+            }
+        }
+        i += 1u64
+    }
+    if changed { .Some(view) } else { .None }
+}
+
+/// Queries registered display-override providers in priority order.
+/// Returns `true` as soon as one provider returns a valid `handled == 1` reply.
+pub fn api_query_display_override(
+    reg: ProviderRegistry,
+    kind_bit: u16,
+    cb_op: u16,
+    req: [u8],
+    mut info: ProbeInfo,
+) -> bool needs { marrow.Core } {
+    if !provider_registry_has(reg, kind_bit) {
+        return false
+    }
+    let out: Vec<u8> = Vec.filled<u8>(MAX_API_REPLY_BYTES, 0u8)
+    let i: u64 = 0u64
+    while i < reg.entries.len() {
+        let e: ApiProviderEntry = reg.entries[i]
+        if (e.kinds & kind_bit) != 0u16 {
+            let n: i64 = marrow.Core.service_call(e.service_hash, cb_op, req, mut out.view_of_mut())
+            if n >= 2i64 && n.to_u64() <= MAX_API_REPLY_BYTES {
+                let raw: [u8] = out.view_of()
+                let len: u64 = n.to_u64()
+                if raw[0u64] == 1u8 && api_append_probe_reply(mut info, raw[1u64..len]) {
+                    return true
+                }
+            }
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Queries all registered info providers matching `kind_bit` and appends valid `ProbeInfo` replies.
+pub fn api_query_info_providers(
+    reg: ProviderRegistry,
+    kind_bit: u16,
+    cb_op: u16,
+    req: [u8],
+    mut info: ProbeInfo,
+) needs { marrow.Core } {
+    if !provider_registry_has(reg, kind_bit) {
+        return
+    }
+    let out: Vec<u8> = Vec.filled<u8>(MAX_API_REPLY_BYTES, 0u8)
+    let i: u64 = 0u64
+    while i < reg.entries.len() {
+        let e: ApiProviderEntry = reg.entries[i]
+        if (e.kinds & kind_bit) != 0u16 {
+            let n: i64 = marrow.Core.service_call(e.service_hash, cb_op, req, mut out.view_of_mut())
+            if n > 0i64 && n.to_u64() <= MAX_API_REPLY_BYTES {
+                let raw: [u8] = out.view_of()
+                let _: bool = api_append_probe_reply(mut info, raw[0u64..n.to_u64()])
+            }
+        }
+        i += 1u64
+    }
+}

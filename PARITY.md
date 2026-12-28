@@ -4,7 +4,7 @@
 - **Branch / Version:** `26.4_neo` / `26.4_neo-17.0.1`
 - **Pinned Commit:** `59462017d0328ff008dcbe811781b7908758332d` (2026-12-21)
 - **License:** MIT (`LICENCE` blob `aba3f7a3a308fff83045031eded0611a204426fc`)
-- **Target:** Standalone vanilla Minecraft `26.4.1` on Marrow (`0.3.7` / `42f2c509`, `SDK_SCHEMA_HASH=0x0B4908A82CFC5FD9`, `ABI_SCHEMA_HASH=0x85489C13272F9C82`)
+- **Target:** Standalone vanilla Minecraft `26.4.1` on Marrow (`sdk: "^0.3.18"`, verified against Marrow `v0.3.22` and Blood `0.0.25`; mod version `0.0.3`)
 - **Namespace:** `theoneprobe` (matches mod ID, repo, and Blood package)
 
 Status values: `done`, `n/a` (explicitly unused or commented out in upstream `26.4_neo-17.0.1`).
@@ -29,7 +29,8 @@ Status values: `done`, `n/a` (explicitly unused or commented out in upstream `26
 | 14. Networking & persistence | 6 packets + 1 save blob | 7 | 0 | 0 | 0 |
 | 15. Audio | 0 | 0 | 0 | 0 | 0 |
 | 16. Localization | 6 lang files | 6 | 0 | 0 | 0 |
-| **Total** | **130 (+1 disabled)** | **130** | **0** | **0** | **1** |
+| 17. Cross-mod API (`theoneprobe.api.v1`) | 6 hooks (+1 JVM-only) | 6 | 0 | 0 | 1 |
+| **Total** | **136 (+2 n/a)** | **136** | **0** | **0** | **2** |
 
 ## 1. Blocks (0)
 
@@ -48,6 +49,8 @@ Upstream registers zero blocks.
 | `theoneprobe:probe_goggles` | Commented out in `TheOneProbe.java` and `ProbeGoggles.java` (1.12 Baubles) | `n/a` | Not registered in upstream `26.4_neo-17.0.1` |
 
 Note: Upstream `26.4_neo-17.0.1` does not register a netherite, leather, chainmail, copper, or turtle probe helmet.
+
+**Worn helmet armor layer textures (verified against `59462017d0328ff008dcbe811781b7908758332d`):** Upstream still contains legacy `assets/theoneprobe/textures/models/armor/{iron,gold,diamond}_helmet_probe_layer_1.png`, but they are completely unused in `26.4_neo-17.0.1`. `ModItems.makeHelmet` calls `properties(name).humanoidArmor(material, ArmorType.HELMET)` with vanilla `ArmorMaterials.DIAMOND`, `GOLD`, and `IRON`; upstream ships zero `assets/theoneprobe/equipment/*.json` or `textures/entity/equipment/**` files, `ClientSetup.java` registers no armor-layer override, and `helmet_probe_layer` has zero references in the upstream repo. Those three legacy PNGs are also visually derived from legacy vanilla Mojang armor layer sheets, so they remain intentionally excluded (see `THIRD_PARTY_NOTICES.md`). Delegating to `minecraft:{iron,gold,diamond}` matches upstream `26.4_neo-17.0.1` directly.
 
 ## 3. Creative Tabs (1)
 
@@ -93,7 +96,7 @@ Upstream registers none.
 | B08 | Redstone power (wire + sided block signal) | `showRedstonePower` | `done` | `redstone_wire` `power` plus `WorldRead.redstone_signal(dim, x, y, z, face)` sided `(weak, strong)` |
 | B09 | Lever, comparator, repeater settings | `showLeverSetting` | `done` | Parsed from `WorldRead.block_state_name` |
 | B10 | Container contents (compact 10x4 & detailed, loot table, lock) | `ChestInfoTools` | `done` | `container_info` / `container_slot_get` / `container_slot_name` (unopened loot tables never unpacked, silent lock check, distinct `meta_id` hover names, `showSmallChestContentsWithoutSneaking`), plus `port_slot_count` and `port_slots_query` for `PortBus` |
-| B11 | Energy (`FE` bar & text) | `showEnergy` | `done` | Reads `PortBus` `PORT_DOMAIN_ENERGY` across faces / `FACE_NONE` |
+| B11 | Energy (`FE` bar & text) & heat (`J`) | `showEnergy` | `done` | Reads `PortBus` `PORT_DOMAIN_ENERGY` and `PORT_DOMAIN_HEAT` (J above ambient) across faces / `FACE_NONE` |
 | B12 | Fluid tanks & chemicals (`mB`, modes 1/2/3) | `showTankInfo` | `done` | `PortBus` `PORT_DOMAIN_FLUID` and `PORT_DOMAIN_CHEMICAL` via `port_slots_query`; mode 1 renders tiled tinted still-sprites |
 | B13 | Brewing stand, spawner, skull, furnace, beehive, jukebox | `showBrewingStandInfo`, `showMobSpawnerInfo`, `showSkullInfo` | `done` | Live reads via `WorldRead.block_entity_info` (`fuel`/`brewTime`, `Mob:`, `Player:`, furnace cook/fuel, beehive bees/honey/sedated, jukebox disc/playing) |
 | B14 | Note block (`instrument`, `F#..F#`, `0..24`) | `showNoteblockInfo` | `done` | Parsed from `WorldRead.block_state_name` |
@@ -139,6 +142,8 @@ Upstream registers none.
 | `GuiConfig` (`0x5401`) | Right-click `probe`, sneak+right-click `probenote`, `/theoneprobe config`, `/top config`, `/topcfg`, Mod Menu (`SCREEN_EVENT_OPEN_CONFIG`) | 9-zone placement preview with live `Oak Log` sample, 4 presets, 5 scale buttons (`--`, `-`, `0`, `+`, `++`), option toggles (`Visible`, `Liquids`, `Compact`, `Ext. Main`, `Break`), `Done`, `Escape`, immediate `Save.cfg_set` | `done` |
 | `GuiNote` (`0x5402`) | Right-click `probenote`, `/theoneprobe need`, `/top need`, `/topneed` | All 4 `needsProbe` explanations, `Needed` / `Not needed` / `Extended` buttons (hidden when `PROBE_NEEDEDHARD`), `Config` & `Close`, `Escape` | `done` |
 
+**GUI background texture decision (`config.png`, `note.png`, `scene.png`):** Intentionally kept on Marrow's native `kit_vanilla` pixel-art 9-slice beveled panels (`0px` radius, `gui.blood`) instead of porting upstream's `config.png`, `note.png`, and `scene.png`. `scene.png` is a legacy pre-Marrow screenshot and is replaced in `GuiConfig` by a framed live-world preview pane (backdrop cutout showing the live 3D world) with a 3x3 anchor grid. Keeping `kit_vanilla` matches Marrow's native UI convention, avoids unused/legacy PNGs, and preserves the verified 720p and ultrawide golden snapshots (`43_gui_config_waila.png`, `uw_09_gui_config_waila.png`). See `THIRD_PARTY_NOTICES.md`.
+
 ## 11. Keybinds (2)
 
 | ID | Default | Context | Category | Status |
@@ -180,3 +185,17 @@ Upstream has no `sounds.json` or `.ogg` files.
 ## 16. Localization (6)
 
 `en_us`, `de_de`, `fr_fr`, `pt_br`, `ru_ru`, and `zh_cn` JSON files shipped and validated (including `key.theoneprobe.toggle_visible` and `key.theoneprobe.toggle_liquids`), with vanilla `Language` fallback through `Assets.localize`. Status: `done`.
+
+## 17. Cross-Mod Runtime API (`theoneprobe.api.v1`)
+
+Declared in `marrow.blood` with `has_services: true` and `provides: ["theoneprobe.api.v1"]`, implemented in `api.blood` and dispatched via `on_service_call` in `lib.blood`. All payloads are bounded, strictly validated little-endian binary formats. Registrations are owner-isolated by `caller_slot`, capped at `MAX_API_PROVIDERS = 64`, sorted by `(priority, seq)`, and persisted across world loads (cleared on shutdown). When zero providers are registered (`active_kinds == 0`), `build_block_probe_info_with_api` and `build_entity_probe_info_with_api` take a zero-overhead fast path with zero `Core.service_call` invocations and zero request/reply allocations.
+
+| Upstream `ITheOneProbe` Hook | `theoneprobe.api.v1` Contract | Status | Notes |
+|---|---|---|---|
+| `registerProvider` (`IProbeInfoProvider`) | `OP_REGISTER_PROVIDER` (`PROVIDER_KIND_BLOCK_INFO`) -> `CB_BLOCK_INFO` (`102`) | `done` | `64` B req; reply is `0` B or `codec.blood` `ProbeInfo` (`<= 16 KiB`, `<= 64` non-root nodes) appended under root |
+| `registerEntityProvider` (`IProbeInfoEntityProvider`) | `OP_REGISTER_PROVIDER` (`PROVIDER_KIND_ENTITY_INFO`) -> `CB_ENTITY_INFO` (`105`) | `done` | `72` B req; reply is `0` B or `codec.blood` `ProbeInfo` (`<= 16 KiB`, `<= 64` non-root nodes) appended under root |
+| `registerBlockDisplayOverride` (`IBlockDisplayOverride`) | `OP_REGISTER_PROVIDER` (`PROVIDER_KIND_BLOCK_OVERRIDE`) -> `CB_BLOCK_OVERRIDE` (`101`) | `done` | `64` B req; reply `[0]` (unhandled) or `[1] + ProbeInfo` (replaces standard header, stops chain) |
+| `registerEntityDisplayOverride` (`IEntityDisplayOverride`) | `OP_REGISTER_PROVIDER` (`PROVIDER_KIND_ENTITY_OVERRIDE`) -> `CB_ENTITY_OVERRIDE` (`104`) | `done` | `72` B req; reply `[0]` (unhandled) or `[1] + ProbeInfo` (replaces standard header, stops chain) |
+| `registerProbeConfigProvider` (`IProbeConfigProvider`) | `OP_REGISTER_PROVIDER` (`PROVIDER_KIND_CONFIG`) -> `CB_BLOCK_CONFIG` (`100`) / `CB_ENTITY_CONFIG` (`103`) | `done` | `85` B / `93` B req (includes 21-byte `ProbeConfigView`); reply is `0` B or 25-byte `mask: u32 + 21` field patch validated atomically; `TopConfig` is cloned only when a patch applies |
+| `createProbeConfig` / version & lifecycle | `OP_API_VERSION` (`1`), `OP_REGISTER_PROVIDER` (`2`), `OP_UNREGISTER_PROVIDER` (`3`), `OP_GET_DEFAULT_CONFIG` (`4`) | `done` | Exact-length LE requests; owner-isolated update/unregister; `API_STATUS_*` responses |
+| `registerElementFactory` (`IElementFactory`) | Not exposed | `n/a` | Marrow mods are isolated native `.bmod` modules with no shared JVM classloading or arbitrary client-side render callbacks inside TOP's HUD pass; providers compose from all 11 built-in `ElementKind` nodes (`Vertical`, `Horizontal`, `Text`, `Item`, `ItemLabel`, `Icon`, `Progress`, `Tank`, `Fluid`, `Entity`, `Padding`) |
