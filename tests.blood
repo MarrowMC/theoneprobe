@@ -392,10 +392,10 @@ test "block_state_parser_and_dynamic_max_age_and_providers" {
         // Register PortBus FE + Fluid + Chemical on (8, 64, 0).
         assert marrow.WorldWrite.port_register(0i32, 8i32, 64i32, 0i32, prim.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_ACCESS_BOTH, 100_000i64)
         assert marrow.WorldWrite.port_sync_state(0i32, 8i32, 64i32, 0i32, prim.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, 1u64, 0u32, 45_000i64)
-        assert marrow.WorldWrite.port_register(0i32, 8i32, 64i32, 0i32, prim.FACE_NONE, marrow.PORT_DOMAIN_FLUID, marrow.PORT_ACCESS_BOTH, 8_000i64)
-        assert marrow.WorldWrite.port_sync_state(0i32, 8i32, 64i32, 0i32, prim.FACE_NONE, marrow.PORT_DOMAIN_FLUID, std.hash.xxh64("minecraft:water", 0u64), 0u32, 2_500i64)
-        assert marrow.WorldWrite.port_register(0i32, 8i32, 64i32, 0i32, prim.FACE_NONE, marrow.PORT_DOMAIN_CHEMICAL, marrow.PORT_ACCESS_BOTH, 10_000i64)
-        assert marrow.WorldWrite.port_sync_state(0i32, 8i32, 64i32, 0i32, prim.FACE_NONE, marrow.PORT_DOMAIN_CHEMICAL, std.hash.xxh64("mekanism:hydrogen", 0u64), 0u32, 1_000i64)
+        assert marrow.WorldWrite.port_register(0i32, 8i32, 64i32, 0i32, prim.FACE_NONE, marrow.PORT_DOMAIN_FLUID, marrow.PORT_ACCESS_BOTH, resource.mb_to_units_sat(8_000i64))
+        assert marrow.WorldWrite.port_sync_state(0i32, 8i32, 64i32, 0i32, prim.FACE_NONE, marrow.PORT_DOMAIN_FLUID, std.hash.xxh64("minecraft:water", 0u64), 0u32, resource.mb_to_units_sat(2_500i64))
+        assert marrow.WorldWrite.port_register(0i32, 8i32, 64i32, 0i32, prim.FACE_NONE, marrow.PORT_DOMAIN_CHEMICAL, marrow.PORT_ACCESS_BOTH, resource.mb_to_units_sat(10_000i64))
+        assert marrow.WorldWrite.port_sync_state(0i32, 8i32, 64i32, 0i32, prim.FACE_NONE, marrow.PORT_DOMAIN_CHEMICAL, std.hash.xxh64("mekanism:hydrogen", 0u64), 0u32, resource.mb_to_units_sat(1_000i64))
 
         let .Some(w3) = build_block_probe_info(mut cat, cfg, 7u32, .Normal, 0i32, 1i32, 64i32, 0i32, prim.FACE_UP) else { assert false; return }
         assert info_has_text(w3, "42%")
@@ -1265,5 +1265,74 @@ test "full_parity_new_sdk_primitives_simhost" {
         assert marrow.WorldRead.break_progress().is_some()
         marrow.sim_set_player_eye_height(sim, 2u32, .Some(1.27f32))
         assert (marrow.WorldRead.player_eye_height(2u32) ?? 0.0f32) > 1.2f32
+    }
+}
+
+test "issue_3_portbus_heat_fluid_units_and_pagination" {
+    // 1. Pure add_heat_info modes (bar, text, off, negative clamp).
+    let cfg: TopConfig = TopConfig.default()
+    let ib: ProbeInfo = ProbeInfo.new()
+    cfg.show_rf = 1u8
+    add_heat_info(mut ib, cfg, 12_500i64, 50_000i64)
+    assert info_count_kind(ib, .Progress) == 1u32
+    let it: ProbeInfo = ProbeInfo.new()
+    cfg.show_rf = 2u8
+    add_heat_info(mut it, cfg, 12_500i64, 50_000i64)
+    assert info_has_text(it, "Heat: ") && info_has_text(it, "J")
+    let ineg: ProbeInfo = ProbeInfo.new()
+    add_heat_info(mut ineg, cfg, -50i64, 100i64)
+    assert info_has_text(ineg, "0")
+    let ioff: ProbeInfo = ProbeInfo.new()
+    cfg.show_rf = 0u8
+    add_heat_info(mut ioff, cfg, 500i64, 1000i64)
+    assert ioff.nodes.len() == 1u64
+
+    // 2. Paginated port_slots_query (> 64 item slots, > 16 fluid slots) + canonical 81 units/mB + PORT_DOMAIN_HEAT.
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    let full_box: [f32; 6] = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32]
+    marrow.sim_register_block_state(sim, 301u32, "mekanism:energy_cube", true, marrow.BLOCK_KNOWN | marrow.BLOCK_ENTITY, 2.0f32, full_box)
+    let items: [str; 2] = ["mekanism:energy_cube", "minecraft:diamond"]
+    marrow.sim_set_registry_ids(sim, std.hash.xxh64("minecraft:item", 0u64), items)
+    let fluids: [str; 1] = ["minecraft:water"]
+    marrow.sim_set_registry_ids(sim, std.hash.xxh64("minecraft:fluid", 0u64), fluids)
+    provide { marrow.SimHost(sim) } {
+        let cat: CatalogCache = CatalogCache.new()
+        let pcfg: TopConfig = TopConfig.default()
+        marrow.WorldWrite.set_block(0i32, 2i32, 64i32, 2i32, 301u32)
+
+        // 70 item slots, with an item only in slot 68 (page 2).
+        assert marrow.WorldWrite.port_register(0i32, 2i32, 64i32, 2i32, prim.FACE_NONE, marrow.PORT_DOMAIN_ITEM, marrow.PORT_ACCESS_BOTH, 4480i64)
+        assert marrow.WorldWrite.port_set_flags(0i32, 2i32, 64i32, 2i32, prim.FACE_NONE, marrow.PORT_DOMAIN_ITEM, marrow.PORT_FLAG_DYNAMIC)
+        let islots: Vec<marrow.PortSlotView> = Vec.filled<marrow.PortSlotView>(70u64, marrow.port_slot_view_empty())
+        islots[68u64] = marrow.PortSlotView {
+            resource_hash: std.hash.xxh64("minecraft:diamond", 0u64),
+            amount: 7i64, capacity: 64i64, meta_id: 0u32, flags: marrow.PORT_FLAG_DYNAMIC,
+        }
+        marrow.sim_set_dynamic_port_slots(sim, 0i32, 2i32, 64i32, 2i32, prim.FACE_NONE, marrow.PORT_DOMAIN_ITEM, islots.view_of())
+
+        // 20 fluid slots: slot 0 has 40 droplets (< 1 mB -> 0 mB, skipped), slot 18 (page 2) has 3,000 mB + 40 droplets / 10,000 mB.
+        assert marrow.WorldWrite.port_register(0i32, 2i32, 64i32, 2i32, prim.FACE_NONE, marrow.PORT_DOMAIN_FLUID, marrow.PORT_ACCESS_BOTH, resource.mb_to_units_sat(10_000i64))
+        assert marrow.WorldWrite.port_set_flags(0i32, 2i32, 64i32, 2i32, prim.FACE_NONE, marrow.PORT_DOMAIN_FLUID, marrow.PORT_FLAG_DYNAMIC)
+        let fslots: Vec<marrow.PortSlotView> = Vec.filled<marrow.PortSlotView>(20u64, marrow.port_slot_view_empty())
+        let wh: u64 = std.hash.xxh64("minecraft:water", 0u64)
+        fslots[0u64] = marrow.PortSlotView { resource_hash: wh, amount: 40i64, capacity: resource.mb_to_units_sat(1_000i64), meta_id: 0u32, flags: marrow.PORT_FLAG_DYNAMIC }
+        fslots[18u64] = marrow.PortSlotView { resource_hash: wh, amount: resource.mb_to_units_sat(3_000i64) + 40i64, capacity: resource.mb_to_units_sat(10_000i64), meta_id: 0u32, flags: marrow.PORT_FLAG_DYNAMIC }
+        marrow.sim_set_dynamic_port_slots(sim, 0i32, 2i32, 64i32, 2i32, prim.FACE_NONE, marrow.PORT_DOMAIN_FLUID, fslots.view_of())
+
+        // Heat endpoint (J above ambient).
+        assert marrow.WorldWrite.port_register(0i32, 2i32, 64i32, 2i32, prim.FACE_NONE, marrow.PORT_DOMAIN_HEAT, marrow.PORT_ACCESS_BOTH, 50_000i64)
+        assert marrow.WorldWrite.port_sync_state(0i32, 2i32, 64i32, 2i32, prim.FACE_NONE, marrow.PORT_DOMAIN_HEAT, marrow.channel_hash("marrow:heat"), 0u32, 12_500i64)
+
+        let .Some(pi) = build_block_probe_info(mut cat, pcfg, 1u32, .Extended, 0i32, 2i32, 64i32, 2i32, prim.FACE_NORTH) else { assert false; return }
+        // 1 header item + 1 paginated item from slot 68.
+        assert info_count_kind(pi, .Item) == 2u32
+        assert info_has_text(pi, "Diamond")
+        // Only slot 18 renders (slot 0 is < 1 mB), converted to 3.0B/10.0B (not 243 kB!).
+        assert info_count_kind(pi, .Tank) == 1u32
+        assert info_has_text(pi, "3.0B/10.0B")
+        // Heat progress bar present.
+        assert info_count_kind(pi, .Progress) == 1u32
     }
 }
