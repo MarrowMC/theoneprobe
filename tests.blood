@@ -1708,3 +1708,98 @@ test "issue_9_dynamic_energy_and_heat_ports_query_live_slots" {
         assert query_scalar_port(0i32, 6i32, 64i32, 4i32, prim.FACE_WEST, marrow.PORT_DOMAIN_ENERGY) == (true, 12_000i64, 20_000i64)
     }
 }
+
+priv fn first_item_node(info: ProbeInfo) -> Option<(u64, u64, str)> {
+    let i: u64 = 0u64
+    while i < info.nodes.len() {
+        if info.nodes[i].kind == .Item {
+            return .Some((info.nodes[i].key_hash, info.nodes[i].aux_id, info.nodes[i].text.clone()))
+        }
+        i += 1u64
+    }
+    .None
+}
+
+test "issue_11_block_pick_item_header_override_meta_and_fallback" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    let full_box: [f32; 6] = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32]
+    marrow.sim_register_block_state(sim, 401u32, "enderio:conduit", true, marrow.BLOCK_KNOWN | marrow.BLOCK_ENTITY, 1.5f32, full_box)
+    marrow.sim_register_block_state(sim, 402u32, "minecraft:nether_portal", true, marrow.BLOCK_KNOWN, -1.0f32, full_box)
+    marrow.sim_register_block_state(sim, 403u32, "minecraft:stone", true, marrow.BLOCK_KNOWN, 1.5f32, full_box)
+    marrow.sim_register_block_state(sim, 404u32, "minecraft:infested_stone", true, marrow.BLOCK_KNOWN | marrow.BLOCK_INFESTED, 0.75f32, full_box)
+
+    let items: [str; 4] = ["enderio:conduit", "enderio:enhanced_energy_conduit", "minecraft:stone", "minecraft:infested_stone"]
+    marrow.sim_set_registry_ids(sim, std.hash.xxh64("minecraft:item", 0u64), items)
+    let h_conduit: u64 = std.hash.xxh64("enderio:conduit", 0u64)
+    let h_enh: u64 = std.hash.xxh64("enderio:enhanced_energy_conduit", 0u64)
+    let h_stone: u64 = std.hash.xxh64("minecraft:stone", 0u64)
+    let h_inf: u64 = std.hash.xxh64("minecraft:infested_stone", 0u64)
+
+    marrow.sim_set_block_meta(sim, 403u32, .Some(marrow.BlockMeta {
+        block_hash: h_stone, block_item_hash: h_stone, clone_item_hash: h_stone,
+        fluid_hash: 0u64, fluid_bucket_hash: 0u64, host_state_id: 0u32,
+        light_emission: 0u8, flags: 0u8,
+    }))
+    marrow.sim_set_block_meta(sim, 404u32, .Some(marrow.BlockMeta {
+        block_hash: h_inf, block_item_hash: h_inf, clone_item_hash: h_inf,
+        fluid_hash: 0u64, fluid_bucket_hash: 0u64, host_state_id: 403u32,
+        light_emission: 0u8, flags: marrow.BLOCK_META_INFESTED,
+    }))
+
+    let no_ench: [marrow.ItemEnchantment; 0] = []
+    let no_str: [str; 0] = []
+    let det: marrow.SimItemDetails = marrow.sim_item_details_new(
+        64u32, 0u32, 0u32, 0u64, 0u32, "Energetic Bundle", "Energetic Bundle", no_ench, no_str, "", "", no_str,
+    )
+    marrow.sim_set_item_details_for(sim, h_enh, 42u32, move det)
+
+    provide { marrow.SimHost(sim) } {
+        let cat: CatalogCache = CatalogCache.new()
+        let cfg: TopConfig = TopConfig.default()
+
+        // 1. Per-position block_set_pick_item override (meta_id = 0) drives both server and waiting headers.
+        marrow.WorldWrite.set_block(0i32, 1i32, 64i32, 1i32, 401u32)
+        assert marrow.WorldWrite.block_set_pick_item(0i32, 1i32, 64i32, 1i32, h_enh, 0u32)
+        let .Some(pi1) = build_block_probe_info(mut cat, cfg, 1u32, .Normal, 0i32, 1i32, 64i32, 1i32, prim.FACE_NORTH) else { assert false; return }
+        let .Some((k1, m1, id1)) = first_item_node(pi1) else { assert false; return }
+        assert k1 == h_enh && m1 == 0u64 && id1 == "enderio:enhanced_energy_conduit"
+        assert info_has_text(pi1, "Enhanced Energy Conduit")
+
+        let wi1: ProbeInfo = build_waiting_block_info(mut cat, cfg, .Normal, 0i32, 1i32, 64i32, 1i32)
+        let .Some((wk1, wm1, wid1)) = first_item_node(wi1) else { assert false; return }
+        assert wk1 == h_enh && wm1 == 0u64 && wid1 == "enderio:enhanced_energy_conduit"
+        assert info_has_text(wi1, "Enhanced Energy Conduit")
+
+        // 2. Non-zero meta_id is preserved on the header Item node and used for display name resolution.
+        assert marrow.WorldWrite.block_set_pick_item(0i32, 1i32, 64i32, 1i32, h_enh, 42u32)
+        let .Some(pi2) = build_block_probe_info(mut cat, cfg, 1u32, .Normal, 0i32, 1i32, 64i32, 1i32, prim.FACE_NORTH) else { assert false; return }
+        let .Some((k2, m2, _id2)) = first_item_node(pi2) else { assert false; return }
+        assert k2 == h_enh && m2 == 42u64
+        assert info_has_text(pi2, "Energetic Bundle")
+
+        // 3. Clearing the override (.None) falls back to static state_id resolution.
+        assert marrow.WorldWrite.block_set_pick_item(0i32, 1i32, 64i32, 1i32, 0u64, 0u32)
+        assert marrow.WorldRead.block_pick_item(0i32, 1i32, 64i32, 1i32) is .None
+        let .Some(pi3) = build_block_probe_info(mut cat, cfg, 1u32, .Normal, 0i32, 1i32, 64i32, 1i32, prim.FACE_NORTH) else { assert false; return }
+        let .Some((k3, m3, id3)) = first_item_node(pi3) else { assert false; return }
+        assert k3 == h_conduit && m3 == 0u64 && id3 == "enderio:conduit"
+        assert info_has_text(pi3, "Conduit")
+
+        // 4. Block without a clone item (.None and not in item registry) renders a text-only header.
+        marrow.WorldWrite.set_block(0i32, 2i32, 64i32, 1i32, 402u32)
+        assert marrow.WorldRead.block_pick_item(0i32, 2i32, 64i32, 1i32) is .None
+        let .Some(pi4) = build_block_probe_info(mut cat, cfg, 1u32, .Normal, 0i32, 2i32, 64i32, 1i32, prim.FACE_NORTH) else { assert false; return }
+        assert first_item_node(pi4) is .None
+        assert info_has_text(pi4, "Nether Portal")
+
+        // 5. Disguised infested stone in Normal mode does not leak via block_pick_item.
+        marrow.WorldWrite.set_block(0i32, 3i32, 64i32, 1i32, 404u32)
+        assert marrow.WorldWrite.block_set_pick_item(0i32, 3i32, 64i32, 1i32, h_inf, 0u32)
+        let .Some(pi5) = build_block_probe_info(mut cat, cfg, 1u32, .Normal, 0i32, 3i32, 64i32, 1i32, prim.FACE_NORTH) else { assert false; return }
+        let .Some((k5, _m5, id5)) = first_item_node(pi5) else { assert false; return }
+        assert k5 == h_stone && id5 == "minecraft:stone"
+        assert !info_has_text(pi5, "Infested")
+    }
+}

@@ -4,7 +4,7 @@
 - **Branch / Version:** `26.4_neo` / `26.4_neo-17.0.1`
 - **Pinned Commit:** `59462017d0328ff008dcbe811781b7908758332d` (2026-12-21)
 - **License:** MIT (`LICENCE` blob `aba3f7a3a308fff83045031eded0611a204426fc`)
-- **Target:** Standalone vanilla Minecraft `26.4.1` on Marrow (`sdk: "^0.3.18"`, verified against Marrow `v0.3.22` and Blood `0.0.25`; mod version `0.0.3`)
+- **Target:** Standalone vanilla Minecraft `26.4.1` on Marrow (`sdk: "^0.3.30"`, verified against Marrow `v0.3.22` and Blood `0.0.25`; mod version `0.0.3`)
 - **Namespace:** `theoneprobe` (matches mod ID, repo, and Blood package)
 
 Status values: `done`, `n/a` (explicitly unused or commented out in upstream `26.4_neo-17.0.1`).

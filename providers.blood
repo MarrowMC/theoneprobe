@@ -232,6 +232,68 @@ pub fn query_scalar_port(dim: i32, x: i32, y: i32, z: i32, preferred_face: u8, d
 // Pure, reusable provider builders (matching upstream formatting)
 // ---------------------------------------------------------------------------
 
+/// Resolves `(pick_id, pick_hash, pick_meta, display_name, mod_name)` for a non-liquid block header.
+/// Queries `WorldRead.block_pick_item(dim, x, y, z)` when `allow_pos_pick` is `true` (disabled
+/// while disguising an infested block as its host state), falling back to static `BlockMeta` and
+/// `disp_block_hash` when the per-position lookup returns `.None` or `0`.
+priv fn resolve_block_header_pick(
+    cat: CatalogCache,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    allow_pos_pick: bool,
+    disp_base_id: str,
+    disp_block_hash: u64,
+    disp_bm_opt: Option<marrow.BlockMeta>,
+) -> (str, u64, u32, str, str) needs { marrow.Core, marrow.WorldRead, marrow.Assets } {
+    let pos_pick: Option<(u64, u32)> = if allow_pos_pick {
+        marrow.WorldRead.block_pick_item(dim, x, y, z)
+    } else {
+        .None
+    }
+    let (pick_hash, pick_meta, from_pos): (u64, u32, bool) = match pos_pick {
+        .Some((ih, mid)) => if ih != 0u64 {
+            (ih, if mid == META_ID_INVALID { 0u32 } else { mid }, true)
+        } else {
+            (0u64, 0u32, false)
+        },
+        .None => (0u64, 0u32, false),
+    }
+    if !from_pos {
+        pick_hash = match disp_bm_opt {
+            .Some(bm) => if bm.clone_item_hash != 0u64 {
+                bm.clone_item_hash
+            } else if bm.block_item_hash != 0u64 {
+                bm.block_item_hash
+            } else if catalog_has_item(cat, disp_block_hash) {
+                disp_block_hash
+            } else {
+                0u64
+            },
+            .None => if catalog_has_item(cat, disp_block_hash) { disp_block_hash } else { 0u64 },
+        }
+        pick_meta = 0u32
+    }
+    let pick_id: str = if pick_hash != 0u64 {
+        let found: str = catalog_item_id(cat, pick_hash)
+        if !found.is_empty() { found } else if pick_hash == disp_block_hash { disp_base_id.clone() } else { "" }
+    } else {
+        ""
+    }
+    let disp: str = if pick_hash != 0u64 && (!pick_id.is_empty() || pick_meta != 0u32) {
+        let nm: str = resolve_stack_hover_name(cat, pick_id, pick_hash, pick_meta)
+        if pick_id.is_empty() && nm == "Unknown" { resolve_block_name(cat, disp_base_id) } else { nm }
+    } else if pick_hash != 0u64 && cat.display_names.lookup(pick_hash) is .Some(vnm) {
+        vnm
+    } else {
+        resolve_block_name(cat, disp_base_id)
+    }
+    let mod_ns: str = if from_pos && !pick_id.is_empty() { id_namespace(pick_id) } else { id_namespace(disp_base_id) }
+    let mod_name: str = resolve_mod_name(mod_ns)
+    (move pick_id, pick_hash, pick_meta, move disp, move mod_name)
+}
+
 /// Appends the standard block header (icon + name + optional mod name).
 pub fn add_standard_block_header(
     mut info: ProbeInfo,
@@ -241,18 +303,19 @@ pub fn add_standard_block_header(
     mod_name: str,
     icon_item_id: str,
     icon_item_hash: u64,
+    icon_meta_id: u32 = 0u32,
 ) {
     let show_mod: bool = should_show(mode, cfg.show_mod_name)
     if icon_item_hash != 0u64 {
         if show_mod {
             let h: u32 = probe_add_horizontal(mut info, 0u32, layout_style_default())
-            let _: u32 = probe_add_item(mut info, h, icon_item_id, icon_item_hash, 1i64, 0u32, 20i32, 20i32)
+            let _: u32 = probe_add_item(mut info, h, icon_item_id, icon_item_hash, 1i64, icon_meta_id, 20i32, 20i32)
             let v: u32 = probe_add_vertical(mut info, h, layout_style_default())
             let _: u32 = probe_add_item_label(mut info, v, display_name)
             let _: u32 = probe_add_text(mut info, v, styled_text(.ModName, mod_name))
         } else {
             let h: u32 = probe_add_horizontal(mut info, 0u32, layout_style_centered(-1i32))
-            let _: u32 = probe_add_item(mut info, h, icon_item_id, icon_item_hash, 1i64, 0u32, 20i32, 20i32)
+            let _: u32 = probe_add_item(mut info, h, icon_item_id, icon_item_hash, 1i64, icon_meta_id, 20i32, 20i32)
             let _: u32 = probe_add_item_label(mut info, h, display_name)
         }
     } else {
@@ -1385,30 +1448,9 @@ priv fn build_block_probe_info_inner(
         let tint: u32 = resolve_fluid_tint_argb(fhash)
         add_liquid_block_header(mut info, cfg, mode, fid, fhash, fname, mod_name, bid, bhash, tint)
     } else {
-        let pick_hash: u64 = match disp_bm_opt {
-            .Some(bm) => if bm.clone_item_hash != 0u64 {
-                bm.clone_item_hash
-            } else if bm.block_item_hash != 0u64 {
-                bm.block_item_hash
-            } else if catalog_has_item(cat, disp_block_hash) {
-                disp_block_hash
-            } else {
-                0u64
-            },
-            .None => if catalog_has_item(cat, disp_block_hash) { disp_block_hash } else { 0u64 },
-        }
-        let pick_id: str = if pick_hash != 0u64 {
-            let found: str = catalog_item_id(cat, pick_hash)
-            if !found.is_empty() { found } else if pick_hash == disp_block_hash { disp_base_id.clone() } else { "" }
-        } else {
-            ""
-        }
-        let disp: str = if pick_hash != 0u64 && !pick_id.is_empty() {
-            resolve_item_name(cat, pick_id, pick_hash)
-        } else {
-            resolve_block_name(cat, disp_base_id)
-        }
-        add_standard_block_header(mut info, cfg, mode, disp, mod_name, pick_id, pick_hash)
+        let (pick_id, pick_hash, pick_meta, disp, hdr_mod): (str, u64, u32, str, str) =
+            resolve_block_header_pick(cat, dim, x, y, z, disp_state == state, disp_base_id, disp_block_hash, disp_bm_opt)
+        add_standard_block_header(mut info, cfg, mode, disp, hdr_mod, pick_id, pick_hash, pick_meta)
     }
 
     // Crop growth (any block with an integer `age` property; maxAge probed dynamically).
@@ -1853,20 +1895,10 @@ pub fn build_waiting_block_info(
     if !sname.is_empty() {
         let base_id: str = state_base_id(sname)
         let bh: u64 = std.hash.xxh64(base_id, 0u64)
-        let pick_hash: u64 = match marrow.WorldRead.block_meta(state) {
-            .Some(bm) => if bm.clone_item_hash != 0u64 { bm.clone_item_hash } else if catalog_has_item(cat, bh) { bh } else { 0u64 },
-            .None => if catalog_has_item(cat, bh) { bh } else { 0u64 },
-        }
-        let pick_id: str = if pick_hash != 0u64 { catalog_item_id(cat, pick_hash) } else { "" }
-        add_standard_block_header(
-            mut info,
-            cfg,
-            mode,
-            resolve_block_name(cat, base_id),
-            resolve_mod_name(id_namespace(base_id)),
-            pick_id,
-            pick_hash,
-        )
+        let bm_opt: Option<marrow.BlockMeta> = marrow.WorldRead.block_meta(state)
+        let (pick_id, pick_hash, pick_meta, disp, hdr_mod): (str, u64, u32, str, str) =
+            resolve_block_header_pick(cat, dim, x, y, z, true, base_id, bh, bm_opt)
+        add_standard_block_header(mut info, cfg, mode, disp, hdr_mod, pick_id, pick_hash, pick_meta)
     }
     let _: u32 = probe_add_text(mut info, 0u32, styled_text(.Error, "Waiting for server..."))
     info
