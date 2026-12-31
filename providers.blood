@@ -197,6 +197,37 @@ pub fn find_best_port(dim: i32, x: i32, y: i32, z: i32, preferred_face: u8, doma
     marrow.port_view_empty()
 }
 
+/// Resolves `(present, amount, capacity)` for a scalar `PortBus` domain (energy or heat).
+/// When the endpoint sets `PORT_FLAG_DYNAMIC`, queries its live slot(s) via `port_slots_query`
+/// (dispatching synchronously to the owner's `.PortIo` hook) and falls back to the static
+/// `PortView` snapshot when no dynamic slot is returned.
+pub fn query_scalar_port(dim: i32, x: i32, y: i32, z: i32, preferred_face: u8, domain: u64) -> (bool, i64, i64) needs { marrow.WorldRead } {
+    let pv: marrow.PortView = find_best_port(dim, x, y, z, preferred_face, domain)
+    if !pv.present {
+        return (false, 0i64, 0i64)
+    }
+    if (pv.flags & marrow.PORT_FLAG_DYNAMIC) != 0u32 {
+        let page: [marrow.PortSlotView; 16] = [marrow.port_slot_view_empty(); 16]
+        let total: u32 = marrow.WorldRead.port_slots_query(dim, x, y, z, pv.face, domain, 0u32, mut page)
+        if total > 0u32 {
+            let n: u64 = if total.to_u64() < 16u64 { total.to_u64() } else { 16u64 }
+            let amt: i64 = 0i64
+            let cap: i64 = 0i64
+            let i: u64 = 0u64
+            while i < n {
+                let sv: marrow.PortSlotView = page[i]
+                if sv.amount > 0i64 { amt = resource.sat_add_i64(amt, sv.amount) }
+                if sv.capacity > 0i64 { cap = resource.sat_add_i64(cap, sv.capacity) }
+                i += 1u64
+            }
+            if cap > 0i64 {
+                return (true, amt, cap)
+            }
+        }
+    }
+    (pv.capacity > 0i64, pv.amount, pv.capacity)
+}
+
 // ---------------------------------------------------------------------------
 // Pure, reusable provider builders (matching upstream formatting)
 // ---------------------------------------------------------------------------
@@ -1454,13 +1485,13 @@ priv fn build_block_probe_info_inner(
 
     // PortBus Energy (FE) and Heat (J above ambient).
     if cfg.show_rf > 0u8 {
-        let ep: marrow.PortView = find_best_port(dim, x, y, z, face, marrow.PORT_DOMAIN_ENERGY)
-        if ep.present && ep.capacity > 0i64 {
-            add_energy_info(mut info, cfg, ep.amount, ep.capacity)
+        let (ep_ok, ep_amt, ep_cap): (bool, i64, i64) = query_scalar_port(dim, x, y, z, face, marrow.PORT_DOMAIN_ENERGY)
+        if ep_ok {
+            add_energy_info(mut info, cfg, ep_amt, ep_cap)
         }
-        let hp: marrow.PortView = find_best_port(dim, x, y, z, face, marrow.PORT_DOMAIN_HEAT)
-        if hp.present && hp.capacity > 0i64 {
-            add_heat_info(mut info, cfg, hp.amount, hp.capacity)
+        let (hp_ok, hp_amt, hp_cap): (bool, i64, i64) = query_scalar_port(dim, x, y, z, face, marrow.PORT_DOMAIN_HEAT)
+        if hp_ok {
+            add_heat_info(mut info, cfg, hp_amt, hp_cap)
         }
     }
 

@@ -1654,3 +1654,57 @@ test "issue_6_service_api_block_entity_providers_overrides_and_config" {
         assert info_has_text(ri, "Purity: ") && info_has_text(ri, "99%")
     }
 }
+
+test "issue_9_dynamic_energy_and_heat_ports_query_live_slots" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    let full_box: [f32; 6] = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32]
+    marrow.sim_register_block_state(sim, 309u32, "mekanism:digital_miner", true, marrow.BLOCK_KNOWN | marrow.BLOCK_ENTITY, 2.0f32, full_box)
+    let items: [str; 1] = ["mekanism:digital_miner"]
+    marrow.sim_set_registry_ids(sim, std.hash.xxh64("minecraft:item", 0u64), items)
+    let cat: CatalogCache = CatalogCache.new()
+    let cfg: TopConfig = TopConfig.default()
+    cfg.show_rf = 2u8
+    cfg.rf_format = .Full
+
+    provide { marrow.SimHost(sim) } {
+        marrow.WorldWrite.set_block(0i32, 4i32, 64i32, 4i32, 309u32)
+
+        // 1. Insert-only PORT_FLAG_DYNAMIC energy endpoint on SOUTH with static amount = 0.
+        assert marrow.WorldWrite.port_register(0i32, 4i32, 64i32, 4i32, prim.FACE_SOUTH, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_ACCESS_INSERT, 20_000i64)
+        assert marrow.WorldWrite.port_set_flags(0i32, 4i32, 64i32, 4i32, prim.FACE_SOUTH, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_FLAG_DYNAMIC)
+        let eslots: [marrow.PortSlotView; 1] = [marrow.PortSlotView {
+            resource_hash: marrow.PORT_ENERGY_RESOURCE_HASH,
+            amount: 15_000i64,
+            capacity: 20_000i64,
+            meta_id: 0u32,
+            flags: marrow.PORT_FLAG_DYNAMIC,
+        }]
+        marrow.sim_set_dynamic_port_slots(sim, 0i32, 4i32, 64i32, 4i32, prim.FACE_SOUTH, marrow.PORT_DOMAIN_ENERGY, eslots)
+
+        // Probing from NORTH still discovers SOUTH and queries its live dynamic slot (not static 0 FE).
+        assert query_scalar_port(0i32, 4i32, 64i32, 4i32, prim.FACE_NORTH, marrow.PORT_DOMAIN_ENERGY) == (true, 15_000i64, 20_000i64)
+        let .Some(pi) = build_block_probe_info(mut cat, cfg, 1u32, .Normal, 0i32, 4i32, 64i32, 4i32, prim.FACE_NORTH) else { assert false; return }
+        assert info_has_text(pi, "15000")
+
+        // 2. Dynamic heat endpoint with static amount = 0 also returns its live slot.
+        assert marrow.WorldWrite.port_register(0i32, 4i32, 64i32, 4i32, prim.FACE_NONE, marrow.PORT_DOMAIN_HEAT, marrow.PORT_ACCESS_BOTH, 50_000i64)
+        assert marrow.WorldWrite.port_set_flags(0i32, 4i32, 64i32, 4i32, prim.FACE_NONE, marrow.PORT_DOMAIN_HEAT, marrow.PORT_FLAG_DYNAMIC)
+        let hslots: [marrow.PortSlotView; 1] = [marrow.PortSlotView {
+            resource_hash: marrow.PORT_HEAT_RESOURCE_HASH,
+            amount: 7_500i64,
+            capacity: 50_000i64,
+            meta_id: 0u32,
+            flags: marrow.PORT_FLAG_DYNAMIC,
+        }]
+        marrow.sim_set_dynamic_port_slots(sim, 0i32, 4i32, 64i32, 4i32, prim.FACE_NONE, marrow.PORT_DOMAIN_HEAT, hslots)
+        assert query_scalar_port(0i32, 4i32, 64i32, 4i32, prim.FACE_UP, marrow.PORT_DOMAIN_HEAT) == (true, 7_500i64, 50_000i64)
+
+        // 3. Dynamic endpoint returning 0 slots (e.g. owner busy) falls back to its mirrored PortView snapshot.
+        assert marrow.WorldWrite.port_register(0i32, 6i32, 64i32, 4i32, prim.FACE_WEST, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_ACCESS_INSERT, 20_000i64)
+        assert marrow.WorldWrite.port_set_flags(0i32, 6i32, 64i32, 4i32, prim.FACE_WEST, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_FLAG_DYNAMIC)
+        assert marrow.WorldWrite.port_sync_state(0i32, 6i32, 64i32, 4i32, prim.FACE_WEST, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_ENERGY_RESOURCE_HASH, 0u32, 12_000i64)
+        assert query_scalar_port(0i32, 6i32, 64i32, 4i32, prim.FACE_WEST, marrow.PORT_DOMAIN_ENERGY) == (true, 12_000i64, 20_000i64)
+    }
+}
